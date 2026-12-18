@@ -111,3 +111,23 @@ kbd { font-family: var(--sans); font-size: 11px; background: rgba(61,47,34,.12);
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .zoom { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
 .zoom .btn { width: 38px; height: 38px; padding: 0; font-size: 20px; line-height: 1; display: grid; place-items: center; }
+.diff { margin: 12px 0 4px; }
+.diff-h { display: block; font-family: var(--serif); text-transform: uppercase; letter-spacing: .14em; font-size: 11px; color: var(--ink2); margin-bottom: 6px; }
+.diff .row { gap: 6px; }
+.diff .hint { margin: 6px 0 0; min-height: 1.4em; }
+.morale { margin-top: 8px; display: grid; gap: 4px; }
+.morale-row { display: grid; grid-template-columns: 92px 1fr 64px; align-items: center; gap: 6px; font-size: 12px; color: var(--ink2); }
+.morale-row em { font-size: 11px; color: var(--crimson); text-align: right; }
+.honour { margin: 8px 0 0; padding: 6px 10px; background: #f3e4b9; border: 1px solid #c9a24a; border-radius: 3px; font-weight: 600; color: #6b4b14; }
+.stars { color: #b8892a; font-size: .85em; letter-spacing: 1px; }
+.odds { margin-top: 8px; border-top: 1px solid rgba(61,47,34,.2); padding-top: 6px; font-size: 12px; }
+.odds > div:not(.eyebrow) { display: flex; justify-content: space-between; padding: 1px 0; }
+.rating { display: flex; justify-content: center; gap: 10px; font-size: 44px; line-height: 1; margin: 4px 0 2px; }
+.rating span { color: rgba(61,47,34,.18); text-shadow: 0 1px 0 rgba(255,255,255,.5); }
+.rating span.on { color: #d6a93a; text-shadow: 0 1px 0 #7a5a17, 0 0 14px rgba(214,169,58,.45); animation: starpop .5s ease-out backwards; }
+.rating span.on:nth-child(2) { animation-delay: .25s; } .rating span.on:nth-child(3) { animation-delay: .5s; }
+@keyframes starpop { from { transform: scale(0.2) rotate(-40deg); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .rating span.on { animation: none; } }
+.rank { text-align: center; font-family: var(--serif); font-size: 20px; font-style: italic; margin-bottom: 6px; }
+.rank small { font-style: normal; font-size: 13px; color: var(--ink2); }
+.notes { list-style: none; padding: 0; margin: 4px auto 0; max-width: 460px; font-size: 13px; color: var(--ink2); text-align: center; }

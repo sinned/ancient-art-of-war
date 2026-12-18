@@ -1,5 +1,5 @@
 import React from 'react';
-import { ARROW, FORMATIONS, LAND, TROOP } from '../land/data';
+import { ARROW, FORMATIONS, LAND, MORALE, MUSTER, TROOP, VET } from '../land/data';
 import { CLASS, SEA, SHOT } from '../sea/data';
 
 export const LandGuide = () => (
@@ -32,6 +32,14 @@ export const LandGuide = () => (
       <li>The Battle Line’s arrow protection is lost while troops are on a free <i>Attack</i> order. The Wedge bonus applies to each soldier’s first blow.</li>
       <li><b>Retreat</b> sends the whole squad running for your edge. Those who reach it rejoin the map, pushed back toward your fort and unable to fight for {LAND.retreatImmunity} seconds.</li>
       <li>Survivors, losses and fatigue carry back to the campaign map exactly as the battle left them. Wounds on survivors are not tracked between battles.</li>
+      <li><b>Morale</b>: every soldier lost drains a squad’s morale; kills and a hard charge shake the enemy’s. Badly outnumbered troops lose heart over time. Below {MORALE.waver}% a squad <i>wavers</i> and strikes {Math.round((1 - MORALE.waverMul) * 100)}% softer; at zero it <i>routs</i> and runs for its edge. A squad fighting beside its own standard makes a last stand and cannot retreat.</li>
+      <li><b>Quick resolve</b> hands the fight to your captains: they pick a formation and fight it out instantly — competently, but less cannily than you.</li>
+    </ul>
+    <h3>Growing your host</h3>
+    <ul>
+      <li><b>Battle honours</b>: a squad that wins a real fight earns a star (up to {VET.max}). Each star adds {Math.round(VET.dmg * 100)}% damage and steadier morale.</li>
+      <li><b>Muster</b>: a squad resting at its own fort gains a recruit every {MUSTER.every} seconds, up to {MUSTER.cap} soldiers, while the levy lasts ({MUSTER.levy} recruits per side).</li>
+      <li>With a squad selected, point at an enemy to see the <b>odds</b>; an enemy’s card lists the odds for each of your squads.</li>
     </ul>
   </div>
 );
@@ -70,6 +78,7 @@ export const SeaGuide = () => (
       <li>A ship ordered to <b>Withdraw</b> disengages by sailing off the edge of the battle, provided no enemy is within {SEA.disengageRange} yards. Without that order she stays in the action. The side that leaves falls back toward its home port.</li>
       <li>Shoals in battle slow deep-draught ships to a crawl and damage their hulls; striking land stops a ship and damages her.</li>
       <li>All damage, losses and prizes carry back to the chart.</li>
+      <li><b>Battle honours</b>: ships of the winning side that survive a decisive action earn a ✦ (up to 3), each adding 8% to their gunnery. <b>Quick resolve</b> lets every captain fight on his own initiative and settles the action instantly. Point at an enemy squadron with one of yours selected to see the odds.</li>
     </ul>
   </div>
 );

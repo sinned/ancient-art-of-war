@@ -1,7 +1,8 @@
 import { TAU, Vec, rand, Rng, clamp } from '../core/util';
-import { BRASS, INK, IVORY, View, atlasFrame, dashedPath, drawFlag, label, makeCanvas, paperGrain, vignette } from '../core/draw';
+import { BRASS, INK, IVORY, SERIF, View, atlasFrame, dashedPath, drawFlag, label, makeCanvas, paperGrain, vignette } from '../core/draw';
 import { LAND, PLACES, SIDE_COLOR, SIDE_LIGHT, Side, T, TROOP, TYPES, TroopType, WORLD, landMap, tileCenter } from './data';
-import { LandState, Squad, fortPos, routeTo, total, villagePos } from './sim';
+import { LandState, Squad, fortPos, routeTo, strength, total, villagePos } from './sim';
+import { odds } from '../core/difficulty';
 import { Battle, FIELD, groupCentroid } from './battle';
 
 const S = 2;
@@ -265,6 +266,14 @@ export function drawLand(ctx: CanvasRenderingContext2D, v: View, st: LandState, 
   if (ui.preview) dashedPath(ctx, ui.preview, 'rgba(61,47,34,0.55)', 1.8, [3, 5]);
   if (ui.badAt) { ctx.strokeStyle = '#8c1c1c'; ctx.lineWidth = 3; const b = ui.badAt; ctx.beginPath(); ctx.arc(b.x, b.y, 9, 0, TAU); ctx.moveTo(b.x - 6, b.y - 6); ctx.lineTo(b.x + 6, b.y + 6); ctx.stroke(); }
   for (const s of [...st.squads].sort((a, b) => a.y - b.y)) drawSquad(ctx, s, s.id === ui.selected, s.id === ui.hoverSquad, t);
+  // odds when a selected squad eyes an enemy
+  const me = st.squads.find((q) => q.id === ui.selected && q.side === 0), foe = st.squads.find((q) => q.id === ui.hoverSquad && q.side === 1);
+  if (me && foe) {
+    const o = odds(strength(me) / Math.max(0.1, strength(foe))), txt = `Odds: ${o.text}`;
+    ctx.font = `700 19px ${SERIF}`; const w = ctx.measureText(txt).width + 16;
+    ctx.fillStyle = IVORY; ctx.strokeStyle = o.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(foe.x - w / 2, foe.y - 72, w, 28, 5); ctx.fill(); ctx.stroke();
+    label(ctx, txt, foe.x, foe.y - 58, 19, { bold: true, color: o.color, halo: '' });
+  }
   ctx.restore();
 }
 function drawSquad(ctx: CanvasRenderingContext2D, s: Squad, sel: boolean, hover: boolean, t: number) {
@@ -292,7 +301,17 @@ function drawSquad(ctx: CanvasRenderingContext2D, s: Squad, sel: boolean, hover:
   ctx.fillStyle = 'rgba(30,20,10,0.75)'; ctx.fillRect(x - 16, y + 23, 32, 7);
   ctx.fillStyle = ready > 0.6 ? '#7fa650' : ready > 0.3 ? '#d1a13c' : '#b8433a'; ctx.fillRect(x - 15, y + 24, 30 * ready, 2.4);
   ctx.fillStyle = '#e8d9a8'; ctx.fillRect(x - 15, y + 27, (30 * s.supply) / 100, 2);
+  if (s.vet) drawStars(ctx, x, y - 24, s.vet, 4.2);
   ctx.restore();
+}
+/** Battle-honour stars, centred at (x, y). */
+export function drawStars(ctx: CanvasRenderingContext2D, x: number, y: number, n: number, r: number) {
+  for (let i = 0; i < n; i++) {
+    const cx = x + (i - (n - 1) / 2) * r * 2.3;
+    ctx.beginPath();
+    for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + (k * Math.PI) / 5, rr = k % 2 ? r * 0.45 : r; ctx.lineTo(cx + Math.cos(a) * rr, y + Math.sin(a) * rr); }
+    ctx.closePath(); ctx.fillStyle = '#e9c45a'; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 0.8; ctx.stroke();
+  }
 }
 
 /** ---------- tactical view ---------- */
@@ -358,7 +377,8 @@ function fieldCanvas(b: Battle): HTMLCanvasElement {
 export interface BattleUI { group: TroopType | null; t: number; reduced: boolean }
 export const ORDER_LABEL: Record<string, string> = { hold: 'HOLD', advance: 'ADVANCE', attack: 'ATTACK', fallback: 'FALL BACK', move: 'MOVE' };
 export function drawBattle(ctx: CanvasRenderingContext2D, v: View, b: Battle, ui: BattleUI) {
-  ctx.save(); ctx.translate(v.ox, v.oy); ctx.scale(v.scale, v.scale);
+  const sh = ui.reduced ? 0 : (b.shake ?? 0) * 3.5 * v.scale;
+  ctx.save(); ctx.translate(v.ox + Math.sin(ui.t * 83) * sh, v.oy + Math.cos(ui.t * 71) * sh); ctx.scale(v.scale, v.scale);
   ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 18; ctx.fillRect(0, 0, FIELD.w, FIELD.h); ctx.shadowBlur = 0;
   ctx.drawImage(fieldCanvas(b), 0, 0, FIELD.w, FIELD.h);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, FIELD.w, FIELD.h); ctx.clip();
@@ -410,6 +430,8 @@ export function drawBattle(ctx: CanvasRenderingContext2D, v: View, b: Battle, ui
   for (const f of b.fx) {
     const k = f.t / 0.7;
     if (f.kind === 'hit') { ctx.strokeStyle = `rgba(255,245,220,${1 - k})`; ctx.lineWidth = 1.6; for (let i = 0; i < 5; i++) { const a = i * 1.26 + f.x; ctx.beginPath(); ctx.moveTo(f.x + Math.cos(a) * 3, f.y + Math.sin(a) * 3); ctx.lineTo(f.x + Math.cos(a) * (5 + k * 9), f.y + Math.sin(a) * (5 + k * 9)); ctx.stroke(); } }
+    else if (f.kind === 'dust') { if (f.t < 0) continue; ctx.fillStyle = `rgba(170,145,100,${0.45 * (1 - k)})`; ctx.beginPath(); ctx.ellipse(f.x, f.y, 5 + k * 16, 3 + k * 7, 0, 0, TAU); ctx.fill(); }
+    else if (f.kind === 'text') { const kk = f.t / 2.4; ctx.globalAlpha = Math.min(1, (1 - kk) * 2.5); label(ctx, f.text ?? '', f.x, f.y - kk * 26, 22, { bold: true, color: f.color ?? IVORY, halo: 'rgba(40,25,15,0.85)' }); ctx.globalAlpha = 1; }
     else { ctx.fillStyle = `rgba(150,125,85,${0.5 * (1 - k)})`; ctx.beginPath(); ctx.arc(f.x, f.y, 2 + k * 6, 0, TAU); ctx.fill(); ctx.strokeStyle = `rgba(58,43,28,${1 - k})`; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(f.x - 3, f.y - 8); ctx.stroke(); }
   }
   // order tags

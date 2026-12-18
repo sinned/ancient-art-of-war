@@ -1,38 +1,42 @@
 import { Vec, Rng, dist, clamp } from '../core/util';
 import { findPath } from '../core/astar';
-import { LAND, T, TYPES, TROOP, Side, Counts, Role, START_SQUADS, PLACES, landMap, tileAt, tileCenter, WORLD } from './data';
+import { LAND, MUSTER, T, TYPES, TROOP, VET, Side, Counts, Role, START_SQUADS, PLACES, landMap, tileAt, tileCenter, WORLD } from './data';
 import { Battle, BattleReport, createBattle, stepBattle } from './battle';
+import { Difficulty, diffOf } from '../core/difficulty';
 
 export interface Squad {
   id: number; side: Side; name: string; x: number; y: number; counts: Counts;
   fatigue: number; supply: number; path: Vec[]; immune: number;
-  role: Role; via: number; viaDone: boolean; aiT: number; resting: boolean;
+  role: Role; via: number; viaDone: boolean; aiT: number; resting: boolean; vet?: number; musterT?: number;
 }
 export interface LandState {
   rng: Rng; time: number; squads: Squad[]; villageOwner: -1 | 0 | 1; capture: [number, number];
   battle: Battle | null; lastReport: BattleReport | null;
   result: null | { winner: Side; reason: string };
   stats: { battlesWon: number; battlesLost: number; kills: number; losses: number };
-  events: string[]; autoPlayer?: boolean;
+  events: string[]; autoPlayer?: boolean; diff?: Difficulty; levy?: [number, number];
 }
 
 export const total = (c: Counts) => c.knight + c.barbarian + c.archer;
 export const strength = (s: Squad) =>
-  TYPES.reduce((a, t) => a + s.counts[t] * TROOP[t].strength, 0) * (1 - (LAND.fatigueFightPenalty * s.fatigue) / 100);
+  TYPES.reduce((a, t) => a + s.counts[t] * TROOP[t].strength, 0) * (1 - (LAND.fatigueFightPenalty * s.fatigue) / 100) * (1 + VET.dmg * (s.vet ?? 0));
 export const fortPos = (side: Side): Vec => tileCenter(PLACES.forts[side].x, PLACES.forts[side].y);
 export const villagePos = (): Vec => tileCenter(PLACES.village.x, PLACES.village.y);
 
-export function createLand(seed = 1066): LandState {
+export function createLand(seed = 1066, diff: Difficulty = 'normal'): LandState {
+  const extra = DIFF_EXTRA(diff);
   return {
-    rng: { seed }, time: 0, villageOwner: -1, capture: [0, 0], battle: null, lastReport: null, result: null,
+    rng: { seed }, diff, levy: [MUSTER.levy, MUSTER.levy + DIFF_EXTRA(diff) * 3], time: 0, villageOwner: -1, capture: [0, 0], battle: null, lastReport: null, result: null,
     stats: { battlesWon: 0, battlesLost: 0, kills: 0, losses: 0 }, events: [],
     squads: START_SQUADS.map((q, i) => ({
       id: i + 1, side: q.side, name: q.name, ...tileCenter(q.at[0], q.at[1]),
-      counts: { knight: q.counts[0], barbarian: q.counts[1], archer: q.counts[2] },
-      fatigue: 0, supply: 100, path: [], immune: 0, role: q.role ?? 'assault', via: q.via ?? 0, viaDone: false, aiT: 1 + i * 0.3, resting: false,
+      counts: { knight: q.counts[0] + (q.side ? extra : 0), barbarian: q.counts[1], archer: q.counts[2] + (q.side ? extra : 0) },
+      fatigue: 0, supply: 100, path: [], immune: 0, role: q.role ?? 'assault', via: q.via ?? 0, viaDone: false, aiT: 1 + i * 0.3, resting: false, vet: 0,
     })),
   };
 }
+
+const DIFF_EXTRA = (d: Difficulty) => diffOf({ diff: d }).foeExtra;
 
 export function squadSpeed(s: Squad): number {
   let v = Infinity;
@@ -82,7 +86,7 @@ export function stepLand(st: LandState, dt: number) {
   st.time += dt;
   for (const s of st.squads) {
     if (s.immune > 0) s.immune -= dt;
-    if (s.side === 1 || st.autoPlayer) { s.aiT -= dt; if (s.aiT <= 0) { s.aiT = 1.2; landAI(st, s); } }
+    if (s.side === 1 || st.autoPlayer) { s.aiT -= dt; if (s.aiT <= 0) { s.aiT = 1.2 * diffOf(st).aiDelay; landAI(st, s); } }
     const t = tileAt(s.x, s.y), supplied = atSupply(st, s);
     if (s.path.length) {
       const v = squadSpeed(s) / (isFinite(LAND.moveCost[t]) ? LAND.moveCost[t] : 1);
@@ -95,7 +99,17 @@ export function stepLand(st: LandState, dt: number) {
       s.fatigue += LAND.marchFatigue * LAND.fatigueCost[t] * dt;
     } else if (s.supply > 0 || supplied) s.fatigue -= (supplied ? LAND.supplyRecover : LAND.restRecover) * dt;
     if (supplied) s.supply += LAND.supplyRefill * dt;
-    else s.supply -= LAND.supplyDrain * dt;
+    // muster recruits at home
+    const levy = st.levy ?? [0, 0];
+    if (!s.path.length && dist(s, fortPos(s.side)) < 44 && levy[s.side] > 0 && total(s.counts) < MUSTER.cap) {
+      s.musterT = (s.musterT ?? 0) + dt;
+      if (s.musterT >= MUSTER.every) {
+        s.musterT = 0; levy[s.side]--;
+        const ty = MUSTER.order.slice().sort((a, b) => s.counts[a] - s.counts[b])[0];
+        s.counts[ty]++; if (s.side === 0) st.events.push('muster');
+      }
+    } else s.musterT = 0;
+    if (!supplied) s.supply -= LAND.supplyDrain * dt;
     if (s.supply <= 0) s.fatigue += LAND.starveFatigue * dt;
     s.supply = clamp(s.supply, 0, 100); s.fatigue = clamp(s.fatigue, 0, 100);
   }
@@ -152,16 +166,35 @@ function landAI(st: LandState, s: Squad) {
   let nf: Squad | null = null, nd = Infinity;
   for (const f of foes) { const d = dist(s, f); if (d < nd) { nd = d; nf = f; } }
   const own = strength(s);
+  if (s.role === 'garrison' && st.time > 240 && !foes.some((f) => dist(f, home) < 320)) {
+    // sally forth once the garrison clearly outclasses everything the enemy has left
+    const top = Math.max(0, ...foes.map(strength));
+    if (own >= top * 1.6 && s.fatigue < 30 && s.supply > 80) { s.role = 'assault'; s.via = nf && nf.y < home.y - 100 ? 0 : nf && nf.y > home.y + 100 ? 2 : 1; s.viaDone = true; }
+  }
   if (s.role === 'garrison') {
     if (nf && dist(nf, home) < 170 && nd > 30 && strength(nf) < own * 0.7 && s.fatigue < 50) go(nf);
     else if (dist(s, home) > 6) go(home); else s.path = [];
     return;
   }
+  // shattered remnants fall back and fold into the garrison
+  if (total(s.counts) <= 3 && !(nf && nd < 60)) {
+    const gar = st.squads.find((q) => q.side === me && q.role === 'garrison' && q !== s && dist(q, home) < 50);
+    if (gar && total(gar.counts) + total(s.counts) <= MUSTER.cap + 2) {
+      if (dist(s, home) < 44) {
+        for (const t of TYPES) gar.counts[t] += s.counts[t];
+        st.squads = st.squads.filter((q) => q !== s);
+      } else go(home);
+      return;
+    }
+  }
   if (s.resting) {
     if (s.fatigue < 22 || (nf && nd < 130)) s.resting = false; else { s.path = []; return; }
   }
+  if (s.supply < 14 && s.fatigue > 60 && dist(s, goal) > 120) { go(st.villageOwner === me && dist(s, villagePos()) < dist(s, home) ? villagePos() : home); return; }
   if (nf && nd < 240) {
-    const ratio = own / Math.max(0.1, strength(nf));
+    // count friends close enough to join the push
+    const allies = st.squads.filter((q) => q.side === me && q.role !== 'garrison' && dist(q, s) < 220).reduce((a, q) => a + strength(q), 0);
+    const ratio = Math.max(own, allies * 0.85) / Math.max(0.1, strength(nf));
     if (ratio >= 0.8) { go(nf); return; }
     if (ratio < 0.55) { go(home); return; }
   }

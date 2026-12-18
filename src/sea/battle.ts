@@ -1,6 +1,7 @@
 import { Vec, angDiff, angNorm, clamp, dist, rand, randRange } from '../core/util';
 import { CLASS, PORTS, SEA, SHOT, Shot, Side, W, pointOfSail, terrainAt } from './data';
 import { SeaState, Ship, Squadron, checkFlagships, seaRoute, shipsOf } from './sim';
+import { diffOf } from '../core/difficulty';
 
 export const ARENA = { w: 1280, h: 800 };
 export type Broadside = 0 | 1; // 0 = port (left of heading), 1 = starboard
@@ -107,7 +108,7 @@ export function fire(st: SeaState, b: SeaBattle, u: Unit, side: Broadside): { ok
     b.balls.push({ x0, y0, x1: t.x + Math.cos(a) * spread * (hit ? rand(st.rng) : 1), y1: t.y + Math.sin(a) * spread * (hit ? rand(st.rng) : 1), t: -i * 0.03, dur, hit });
     b.fx.push({ x: x0 + Math.cos(shotAng) * 14, y: y0 + Math.sin(shotAng) * 14, t: -i * 0.03, life: 1.6, kind: 'smoke', vx: Math.cos(shotAng) * 22 + Math.cos(st.wind) * 8, vy: Math.sin(shotAng) * 22 + Math.sin(st.wind) * 8 });
   }
-  const mul = (raked ? SEA.rakeMul : 1) * randRange(st.rng, 0.9, 1.1);
+  const mul = (raked ? SEA.rakeMul : 1) * randRange(st.rng, 0.9, 1.1) * (1 + 0.08 * (s.vet ?? 0));
   b.volleys.push({ target: t.ship, from: u.ship, hull: hits * S.hull * mul, rig: hits * S.rig * mul * (t.sail === 2 ? SEA.fullSailRigVuln : 1), crew: hits * S.crew * mul, t: 0, dur, raked: raked && hits > 0 });
   u.reload[side] = reloadTime(s); u.flash = 0.3;
   st.events.push('cannon');
@@ -174,7 +175,7 @@ export function stepSeaBattle(st: SeaState, dt: number) {
     u.reload[0] = Math.max(0, u.reload[0] - dt); u.reload[1] = Math.max(0, u.reload[1] - dt);
     u.boardCd = Math.max(0, u.boardCd - dt); u.flash = Math.max(0, u.flash - dt);
     if (u.grappled) { u.speed *= Math.max(0, 1 - dt * 2); continue; }
-    if (u.mode !== 'manual') { u.aiT -= dt; if (u.aiT <= 0) { u.aiT = 0.35; shipAI(st, b, u); } }
+    if (u.mode !== 'manual') { u.aiT -= dt; if (u.aiT <= 0) { u.aiT = 0.35 * (sideOf(st, u) === 1 ? diffOf(st).aiDelay : 1); shipAI(st, b, u); } }
     if (u.wp) { if (dist(u, u.wp) < 34) u.wp = null; else u.course = Math.atan2(u.wp.y - u.y, u.wp.x - u.x); }
     const rate = C.turn * (0.6 + 0.4 * Math.min(1, u.speed / (C.speed * 0.45))) * (0.55 + (0.45 * s.rig) / 100);
     u.heading = angNorm(u.heading + clamp(angDiff(u.heading, u.course), -rate * dt, rate * dt));
@@ -222,6 +223,7 @@ export function stepSeaBattle(st: SeaState, dt: number) {
     if (v.t < v.dur) continue;
     const tu = b.units.find((u) => u.ship === v.target)!, ts = st.ships[v.target - 1];
     if (tu.st !== 'active') continue;
+    if (ts.side === 0 && !st.autoPlayer) { const m = diffOf(st).foeDmg; v.hull *= m; v.rig *= m; v.crew *= m; }
     ts.hull -= v.hull; ts.rig = Math.max(0, ts.rig - v.rig); ts.crew = Math.max(8, ts.crew - v.crew);
     if (v.hull + v.rig + v.crew > 0) { st.events.push('hit'); for (let k = 0; k < 4; k++) b.fx.push({ x: tu.x, y: tu.y, t: 0, life: 0.8, kind: 'debris', vx: randRange(st.rng, -40, 40), vy: randRange(st.rng, -40, 40) }); }
     if (v.raked) b.fx.push({ x: tu.x, y: tu.y - 34, t: 0, life: 1.6, kind: 'text', text: 'Raked!', vx: 0, vy: -10 });
@@ -267,6 +269,16 @@ function endBattle(st: SeaState, b: SeaBattle, winner: Side | -1) {
     const s = shipOf(st, u), C = CLASS[s.cls];
     lines.push(`${s.side === 0 ? '⚑' : '◆'} ${s.name} (${C.name}) — ${u.st === 'sunk' ? 'sunk' : `${s.side !== s.origSide ? 'captured, ' : ''}${u.st === 'escaped' ? 'withdrew, ' : ''}hull ${Math.round((100 * s.hull) / C.hull)}%, rigging ${Math.round(s.rig)}%, crew ${Math.round(s.crew)}`}`);
   }
+  const promoted: string[] = [];
+  const decisive = b.log.sunk.length + b.log.captured.length + b.log.lost.length + b.log.taken.length > 0 || b.units.some((u) => u.st === 'escaped' && shipOf(st, u).side !== winner);
+  if (winner >= 0 && decisive)
+    for (const u of b.units) {
+      const s = shipOf(st, u);
+      if (u.st === 'sunk' || s.side !== winner || s.side !== s.origSide || (s.vet ?? 0) >= 3) continue;
+      s.vet = (s.vet ?? 0) + 1;
+      if (s.side === 0) promoted.push(`${s.name} ${'✦'.repeat(s.vet)}`);
+    }
+  if (promoted.length) lines.push(`Battle honours (+8% gunnery each): ${promoted.join(', ')}`);
   b.report = { winner, lines, ...b.log, duration: b.time };
   st.events.push(winner === 0 ? 'battle-won' : 'battle-lost');
   if (st.autoPlayer) concludeSeaBattle(st);
@@ -355,3 +367,11 @@ export function shipAI(st: SeaState, b: SeaBattle, u: Unit) {
   u.course = angNorm(want); u.wp = null; u.sail = sail;
 }
 const canBoardSoon = (ts: Ship) => { const T = CLASS[ts.cls]; return ts.hull <= T.hull * SEA.boardHull || ts.crew <= T.crew * SEA.boardCrew || ts.rig <= SEA.boardRig * 100; };
+
+/** Hand every one of your ships to her captain and fight the action out instantly. */
+export function autoResolveSea(st: SeaState) {
+  const b = st.battle; if (!b || b.phase !== 'fight') return;
+  for (const u of b.units) if (u.st === 'active' && sideOf(st, u) === 0) { u.mode = 'engage'; u.fireAtWill = true; }
+  for (let i = 0; i < 30 * 600 && (b.phase as SeaBattle['phase']) === 'fight' && !st.result; i++) stepSeaBattle(st, 1 / 30);
+  b.fx = []; b.balls = [];
+}

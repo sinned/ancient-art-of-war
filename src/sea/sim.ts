@@ -2,19 +2,20 @@ import { Vec, Rng, dist, clamp } from '../core/util';
 import { findPath } from '../core/astar';
 import { CLASS, GRID, PORTS, SEA, START_SHIPS, START_SQUADRONS, SeaRole, ShipClass, Side, W, pointOfSail, seaGrid, terrainAt, windAt } from './data';
 import { SeaBattle, SeaReport, createSeaBattle, stepSeaBattle } from './battle';
+import { Difficulty, diffOf } from '../core/difficulty';
 
-export interface Ship { id: number; side: Side; origSide: Side; cls: ShipClass; name: string; hull: number; rig: number; crew: number; sq: number; sunk: boolean }
+export interface Ship { id: number; side: Side; origSide: Side; cls: ShipClass; name: string; hull: number; rig: number; crew: number; sq: number; sunk: boolean; vet?: number }
 export interface Squadron { id: number; side: Side; name: string; x: number; y: number; heading: number; path: Vec[]; immune: number; role: SeaRole; aiT: number }
 export interface SeaState {
   rng: Rng; time: number; clock: number; wind: number; ships: Ship[]; squadrons: Squadron[];
   battle: SeaBattle | null; lastReport: SeaReport | null;
   result: null | { winner: Side; reason: string }; pending: null | { winner: Side; reason: string; t: number };
   stats: { sunk: number; lost: number; captured: number; taken: number; battles: number };
-  events: string[]; autoPlayer?: boolean;
+  events: string[]; autoPlayer?: boolean; diff?: Difficulty;
 }
-export function createSea(seed = 1805): SeaState {
+export function createSea(seed = 1805, diff: Difficulty = 'normal'): SeaState {
   return {
-    rng: { seed }, time: 0, clock: 0, wind: windAt(0), battle: null, lastReport: null, result: null, pending: null,
+    rng: { seed }, diff, time: 0, clock: 0, wind: windAt(0), battle: null, lastReport: null, result: null, pending: null,
     stats: { sunk: 0, lost: 0, captured: 0, taken: 0, battles: 0 }, events: [],
     ships: START_SHIPS.map((s, i) => ({ id: i + 1, side: s.side, origSide: s.side, cls: s.cls, name: s.name, hull: CLASS[s.cls].hull, rig: 100, crew: CLASS[s.cls].crew, sq: s.sq, sunk: false })),
     squadrons: START_SQUADRONS.map((q, i) => ({ ...q, heading: q.side === 0 ? 0 : Math.PI, path: [], immune: 0, aiT: 1 + i * 0.4 })),
@@ -22,9 +23,11 @@ export function createSea(seed = 1805): SeaState {
 }
 export const shipsOf = (st: SeaState, sq: Squadron) => st.ships.filter((s) => s.sq === sq.id && !s.sunk);
 export const isDeep = (st: SeaState, sq: Squadron) => shipsOf(st, sq).some((s) => CLASS[s.cls].deep);
-export const shipPower = (s: Ship) => CLASS[s.cls].guns * (0.3 + (0.7 * s.hull) / CLASS[s.cls].hull) * (0.4 + (0.6 * s.crew) / CLASS[s.cls].crew);
+export const shipPower = (s: Ship) => (1 + 0.08 * (s.vet ?? 0)) * CLASS[s.cls].guns * (0.3 + (0.7 * s.hull) / CLASS[s.cls].hull) * (0.4 + (0.6 * s.crew) / CLASS[s.cls].crew);
 export const power = (st: SeaState, sq: Squadron) => shipsOf(st, sq).reduce((a, s) => a + shipPower(s), 0);
 export const flagship = (st: SeaState, side: Side) => st.ships.find((s) => s.origSide === side && s.cls === 'flag');
+export const honours = (s: Ship) => (s.vet ? ' ' + '✦'.repeat(s.vet) : '');
+
 export function squadSpeed(st: SeaState, sq: Squadron, heading = sq.heading): number {
   let v = Infinity;
   for (const s of shipsOf(st, sq)) v = Math.min(v, CLASS[s.cls].speed * (0.35 + (0.65 * s.rig) / 100));
@@ -64,7 +67,7 @@ export function stepSea(st: SeaState, dt: number) {
   st.time += dt;
   for (const sq of st.squadrons) {
     if (sq.immune > 0) sq.immune -= dt;
-    if (sq.side === 1 || st.autoPlayer) { sq.aiT -= dt; if (sq.aiT <= 0) { sq.aiT = 1.5; seaAI(st, sq); } }
+    if (sq.side === 1 || st.autoPlayer) { sq.aiT -= dt; if (sq.aiT <= 0) { sq.aiT = 1.5 * diffOf(st).aiDelay; seaAI(st, sq); } }
     if (sq.path.length) {
       const p = sq.path[0], d = dist(sq, p);
       sq.heading = Math.atan2(p.y - sq.y, p.x - sq.x);

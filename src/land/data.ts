@@ -42,6 +42,12 @@ export const VERSUS: Record<TroopType, Record<TroopType, number>> = {
   archer: { knight: 1.3, barbarian: 0.85, archer: 1 },
 };
 export const ARCHER_MELEE = 6;
+/** Morale: casualties drain it, kills restore it; at zero a squad routs (garrisons hold to the last). */
+export const MORALE = { base: 100, fatiguePenalty: 0.3, perStar: 10, death: 105, kill: 2.2, chargeShock: 2.5, outnumbered: 2.5, outnumberedRatio: 0.5, waver: 35, waverMul: 0.85, hardBonus: 10 };
+/** Muster: a squad resting at its own fort gains a recruit every `every` seconds, up to `cap` soldiers. Each side has a limited levy. */
+export const MUSTER = { every: 20, cap: 12, levy: 10, order: ['knight', 'archer', 'barbarian'] as TroopType[] };
+/** Veterancy: each battle won earns a star (max 3), +8% damage per star and steadier morale. */
+export const VET = { max: 3, dmg: 0.08 };
 export const ARROW = { speed: 300, hit: 0.8, movingPenalty: 0.82, treeBlock: 0.55, wallCover: 0.5, hillRange: 1.25, hillDmg: 1.15 };
 
 export type FormationId = 'line' | 'wedge' | 'skirmish';
