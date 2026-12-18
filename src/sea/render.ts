@@ -1,7 +1,8 @@
 import { TAU, Vec, Rng, rand, inPoly, clamp, angNorm } from '../core/util';
 import { BRASS, INK, IVORY, View, atlasFrame, dashedPath, label, makeCanvas, paperGrain, vignette } from '../core/draw';
 import { CLASS, ISLANDS, PORTS, SEA, SHOALS, SHOT, ShipClass, Side, SIDE_COLOR, SIDE_TRIM } from './data';
-import { SeaState, Ship, Squadron, flagship, shipsOf } from './sim';
+import { SeaState, Ship, Squadron, flagship, power, shipsOf } from './sim';
+import { odds } from '../core/difficulty';
 import { ARENA, SeaBattle, Unit, arcTarget, reloadTime, shipOf } from './battle';
 
 const poly = (ctx: CanvasRenderingContext2D, p: Vec[]) => { ctx.beginPath(); p.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); ctx.closePath(); };
@@ -230,6 +231,13 @@ export function drawSea(ctx: CanvasRenderingContext2D, v: View, st: SeaState, ui
   if (ui.preview) dashedPath(ctx, ui.preview, 'rgba(246,239,220,0.55)', 1.8, [3, 6]);
   if (ui.badAt) { const b = ui.badAt; ctx.strokeStyle = '#ff8d7a'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(b.x, b.y, 9, 0, TAU); ctx.moveTo(b.x - 6, b.y - 6); ctx.lineTo(b.x + 6, b.y + 6); ctx.stroke(); }
   for (const q of st.squadrons) drawSquadron(ctx, st, q, q.id === ui.selected, q.id === ui.hover, t);
+  const me = st.squadrons.find((q) => q.id === ui.selected && q.side === 0), foe = st.squadrons.find((q) => q.id === ui.hover && q.side === 1);
+  if (me && foe) {
+    const o = odds(power(st, me) / Math.max(1, power(st, foe))), txt = `Odds: ${o.text}`;
+    ctx.font = '700 19px Georgia, serif'; const w = ctx.measureText(txt).width + 16;
+    ctx.fillStyle = IVORY; ctx.strokeStyle = o.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(foe.x - w / 2, foe.y - 72, w, 28, 5); ctx.fill(); ctx.stroke();
+    label(ctx, txt, foe.x, foe.y - 58, 19, { bold: true, color: o.color, halo: '' });
+  }
   ctx.restore(); ctx.restore();
   const r = clamp(v.scale * 66, 16, 52);
   drawCompass(ctx, Math.max(v.ox + 22 * v.scale, 8) + r + 18, Math.min(v.oy + SEA.h * v.scale - 22 * v.scale, ch - 8) - r * 1.85, r, st.wind, sel ? sel.heading : null);
@@ -336,6 +344,11 @@ function drawUnit(ctx: CanvasRenderingContext2D, st: SeaState, b: SeaBattle, u: 
   drawShip(ctx, s.cls, s.side, u.x, u.y, u.heading, { sail: u.grappled ? 0 : u.sail, rig: s.rig, hull: s.hull / C.hull, wind: st.wind, t, flash: u.flash, id: s.id, prize: s.side !== s.origSide });
   const hp = s.hull / C.hull;
   if (hp < 0.4 && t) for (let i = 0; i < 4; i++) { const k = (t * 0.6 + i * 0.25) % 1; ctx.fillStyle = `rgba(40,35,30,${0.5 * (1 - k)})`; ctx.beginPath(); ctx.arc(u.x + Math.cos(st.wind) * k * 40, u.y + Math.sin(st.wind) * k * 40 - k * 10, 4 + k * 10, 0, TAU); ctx.fill(); }
+  if (hp < 0.25 && t) for (let i = 0; i < 3; i++) { // fire aboard
+    const fx = u.x + Math.cos(u.heading) * (i - 1) * C.len * 0.18, fy = u.y + Math.sin(u.heading) * (i - 1) * C.len * 0.18, fl = 0.6 + 0.4 * Math.sin(t * 17 + i * 2.1);
+    ctx.fillStyle = `rgba(255,${120 + i * 30},40,${0.75 * fl})`; ctx.beginPath(); ctx.ellipse(fx, fy - 4 * fl, 3.5 * fl, 7 * fl, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = `rgba(255,230,140,${0.8 * fl})`; ctx.beginPath(); ctx.ellipse(fx, fy - 2 * fl, 1.6 * fl, 3.5 * fl, 0, 0, TAU); ctx.fill();
+  }
   if (s.cls === 'flag' && s.side === s.origSide) star(ctx, u.x, u.y - C.len * 0.6 - 16, 9, s.side === 0 ? IVORY : '#e7c66a');
   // status bars: hull, sails, crew — each with its own letter
   const bx = u.x - 24, by = u.y + C.len * 0.6 + 10;

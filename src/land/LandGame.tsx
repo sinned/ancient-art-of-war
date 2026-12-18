@@ -4,14 +4,16 @@ import { camView, newCam } from '../core/camera';
 import { sfx } from '../core/audio';
 import { save, remove } from '../core/storage';
 import { Vec, dist } from '../core/util';
+import { Difficulty, odds } from '../core/difficulty';
+import { rate } from '../core/rating';
 import { Bar, Coach, CoachStep, Modal, PauseMenu, Toast, Tap, TopBar, ZoomControls, canvasPoint, useGameCanvas, useMapInput, useSettings, useToast } from '../ui/shell';
-import { FORMATIONS, FormationId, LAND, PLACES, SIDE_NAME, Side, T, TERRAIN_NAME, TROOP, TYPES, TroopType, WORLD, tileAt } from './data';
-import { LandState, Squad, createLand, orderHalt, orderMove, routeTo, stepLand, total, fortPos, villagePos } from './sim';
-import { FIELD, Order, applyFormation, beginFight, concludeBattle, countAlive, setOrder, setRetreat } from './battle';
+import { FORMATIONS, FormationId, LAND, MORALE, MUSTER, START_SQUADS, PLACES, SIDE_NAME, Side, T, TERRAIN_NAME, TROOP, TYPES, TroopType, WORLD, tileAt } from './data';
+import { LandState, Squad, strength, createLand, orderHalt, orderMove, routeTo, stepLand, total, fortPos, villagePos } from './sim';
+import { FIELD, Order, autoResolve, wavering, applyFormation, beginFight, concludeBattle, countAlive, setOrder, setRetreat } from './battle';
 import { drawBattle, drawLand, drawSoldier } from './render';
 import { LandGuide } from '../ui/guides';
 
-export interface ResultData { mode: 'land' | 'sea'; win: boolean; reason: string; time: number; stats: [string, string | number][] }
+export interface ResultData { mode: 'land' | 'sea'; win: boolean; reason: string; time: number; stats: [string, string | number][]; diff: Difficulty; stars: number; title: string; notes: string[] }
 
 const COACH: CoachStep[] = [
   { text: <>Your squads fly <b>crimson round banners</b> on the west bank. <b>Click one</b> to select it.</>, wait: 'select' },
@@ -52,7 +54,7 @@ const Troops = ({ c, side }: { c: Record<TroopType, number>; side: Side }) => (
 export function LandGame(p: { resume?: LandState | null; onExit: () => void; onResult: (r: ResultData) => void; onRestart: () => void }) {
   const { settings, update, reduced } = useSettings();
   const stRef = useRef<LandState>(null as any);
-  if (!stRef.current) stRef.current = p.resume ?? createLand(1000 + Math.floor(Math.random() * 9000));
+  if (!stRef.current) stRef.current = p.resume ?? createLand(1000 + Math.floor(Math.random() * 9000), settings.difficulty);
   const st = stRef.current;
   const [paused, setPaused] = useState(false), [speed, setSpeed] = useState(1);
   const [selected, setSelected] = useState<number | null>(null), [inspect, setInspect] = useState<number | null>(null);
@@ -77,7 +79,9 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
     if (st.result && !ui.current.done) {
         ui.current.done = true; remove('save.land'); sfx(st.result.winner === 0 ? 'win' : 'lose');
         const own = st.squads.filter((s) => s.side === 0).reduce((a, s) => a + total(s.counts), 0);
-        setTimeout(() => p.onResult({ mode: 'land', win: st.result!.winner === 0, reason: st.result!.reason, time: st.time, stats: [['Battles won', st.stats.battlesWon], ['Battles lost', st.stats.battlesLost], ['Enemy soldiers felled', st.stats.kills], ['Soldiers lost', st.stats.losses], ['Soldiers remaining', own], ['Village', st.villageOwner === 0 ? 'Held' : 'Not held']] }), 1400);
+        const start = START_SQUADS.filter((q) => q.side === 0).reduce((a, q) => a + q.counts[0] + q.counts[1] + q.counts[2], 0);
+        const r = rate('land', st.result.winner === 0, st.time / 60, st.stats.losses / start, st.diff ?? 'normal');
+        setTimeout(() => p.onResult({ mode: 'land', win: st.result!.winner === 0, reason: st.result!.reason, time: st.time, diff: st.diff ?? 'normal', ...r, stats: [['Battles won', st.stats.battlesWon], ['Battles lost', st.stats.battlesLost], ['Enemy soldiers felled', st.stats.kills], ['Soldiers lost', st.stats.losses], ['Soldiers remaining', own], ['Village', st.villageOwner === 0 ? 'Held' : 'Not held']] }), 1400);
       }
   };
   const cam = useRef(newCam()).current;
@@ -88,6 +92,8 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
       for (const e of st.events) {
         if (e === 'arrow') sfx('arrow'); else if (e === 'clash') sfx('clash'); else if (e === 'hit' || e === 'death') sfx('hit');
         else if (e === 'battle') { sfx('horn'); setGroup(null); setSpeed(1); }
+        else if (e === 'rout') sfx('horn');
+        else if (e === 'muster') sfx('click');
         else if (e === 'battle-won') sfx('capture'); else if (e === 'battle-lost') sfx('lose');
         else if (e === 'village-ours') { sfx('capture'); say('Aldermere is yours — squads resting there resupply.'); }
         else if (e === 'village-lost') say('The enemy has taken Aldermere village.', true);
@@ -126,7 +132,13 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
     setOrder(b, 0, group, o); sfx('order'); say(`${group ? TROOP[group].label : 'All troops'}: ${ORDERS.find((x) => x.id === o)!.name}.`); flag('order');
   };
   const begin = () => { if (st.battle?.phase === 'deploy') { beginFight(st); sfx('horn'); flag('begin'); setPaused(false); } };
-  const retreat = () => { const b = st.battle; if (!b || b.phase !== 'fight') return say('Begin the battle first.', true); if (b.retreat[0]) return; setRetreat(b, 0); sfx('deny'); say('Retreat sounded — survivors who reach your edge will escape.'); };
+  const quick = () => {
+    if (st.battle?.phase !== 'deploy') return;
+    autoResolve(st); flag('begin'); setBcoach(-1);
+    st.events = st.events.filter((e) => e.startsWith('battle-') || e === 'rout').slice(-2);
+    setPaused(false);
+  };
+  const retreat = () => { const b = st.battle; if (!b || b.phase !== 'fight') return say('Begin the battle first.', true); if (b.retreat[0]) return; if (!b.mayRetreat[0]) return say('Your standard stands behind you — there is nowhere to retreat.', true); setRetreat(b, 0); sfx('deny'); say('Retreat sounded — survivors who reach your edge will escape.'); };
 
   const onDown = (e: Tap) => {
     const cv = canvasRef.current!, pt = canvasPoint(e, cv), w = toWorld(ui.current.view, pt.x, pt.y);
@@ -179,15 +191,18 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
   const b = st.battle, rep = b?.report;
   const status = (s: Squad) => {
     const atFort = dist(s, fortPos(s.side)) < 44, atVil = st.villageOwner === s.side && dist(s, villagePos()) < 44;
+    const lv = st.levy?.[s.side] ?? 0;
+    if (!s.path.length && atFort && lv > 0 && total(s.counts) < MUSTER.cap) return `Mustering recruits at ${PLACES.forts[s.side].name} (${lv} left in the levy)`;
     return s.path.length ? 'Marching' : atFort || atVil ? `Resupplying at ${atFort ? PLACES.forts[s.side].name : PLACES.village.name}` : s.supply <= 0 ? 'Out of supply — cannot recover' : s.fatigue > 1 ? 'Resting' : 'Ready';
   };
   const SquadCard = ({ s }: { s: Squad }) => (
     <div className="card">
-      <h3><span className={'badge ' + (s.side === 0 ? 'p' : 'e')} />{s.name}</h3>
+      <h3><span className={'badge ' + (s.side === 0 ? 'p' : 'e')} />{s.name}{s.vet ? <span className="stars" title={`${s.vet} battle honour${s.vet > 1 ? 's' : ''}: +${s.vet * 8}% damage, steadier morale`}> {'★'.repeat(s.vet)}</span> : null}</h3>
       <div className="sub">{SIDE_NAME[s.side]} · {status(s)} · {TERRAIN_NAME[tileAt(s.x, s.y)]}</div>
       <div style={{ marginTop: 6 }}><Troops c={s.counts} side={s.side} /></div>
       <div className="stat"><span>Readiness</span><Bar v={100 - s.fatigue} color={s.fatigue < 40 ? '#7fa650' : s.fatigue < 70 ? '#d1a13c' : '#b8433a'} title="Tired troops march up to 50% slower and fight up to 35% weaker." /></div>
       <div className="stat"><span>Supply</span><Bar v={s.supply} color="#c9b072" title="Supply drains steadily. At zero, troops tire and cannot recover until resupplied at a fort or held village." /></div>
+      {s.side === 1 && <div className="odds"><div className="eyebrow"><span>Odds if you attack</span></div>{st.squads.filter((q) => q.side === 0).map((q) => { const o = odds(strength(q) / Math.max(0.1, strength(s))); return <div key={q.id}><span>{q.name}</span><b style={{ color: o.color }}>{o.text}</b></div>; })}</div>}
       {s.side === 0 && <div className="row" style={{ marginTop: 8 }}>
         <button className="btn grow" disabled={!s.path.length} onClick={() => { orderHalt(st, s.id); say('Halted — resting.'); }} title="Stop and rest (H)">Halt &amp; rest</button>
         <button className="btn grow" onClick={() => setSelected(null)} title="Deselect (Esc)">Deselect</button>
@@ -211,7 +226,8 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
           {paused && !menu && !help && <div className="paused-tag">PAUSED</div>}
           <Toast t={toast} />
           {rep && <Modal title={rep.winner === 0 ? 'Victory in the field' : rep.fled[0] ? 'Withdrawn from battle' : 'The squad is lost'}>
-            <p style={{ margin: 0 }}>{rep.winner === 0 ? (rep.fled[1] ? `${rep.names[1]} broke and fled the field.` : `${rep.names[1]} was destroyed.`) : rep.fled[0] ? `${rep.names[0]} fell back toward Caer Wyn and needs time to rally.` : `${rep.names[0]} fought to the last.`}</p>
+            <p style={{ margin: 0 }}>{rep.winner === 0 ? (rep.fled[1] ? `${rep.names[1]} ${rep.routed?.[1] ? 'lost heart, broke' : 'broke'} and fled the field.` : rep.routed?.[1] ? `${rep.names[1]} broke and was cut down as it fled.` : `${rep.names[1]} was destroyed.`) : rep.fled[0] ? `${rep.names[0]} ${rep.routed?.[0] ? 'lost heart and routed' : 'fell back'} toward Caer Wyn and needs time to rally.` : rep.routed?.[0] ? `${rep.names[0]} broke and was cut down as it fled.` : `${rep.names[0]} fought to the last.`}</p>
+            {rep.promoted && <p className="honour">{rep.promoted}</p>}
             <table className="report-table"><thead><tr><th>Survivors</th>{TYPES.map((t) => <th key={t}>{TROOP[t].label}</th>)}</tr></thead>
               <tbody>{[0, 1].map((s) => <tr key={s}><td><span className={'badge ' + (s === 0 ? 'p' : 'e')} /> {rep.names[s]}</td>{TYPES.map((t) => <td key={t}>{rep.end[s][t]} <small>/ {rep.start[s][t]}</small></td>)}</tr>)}</tbody></table>
             <button className="btn primary big" style={{ width: '100%' }} autoFocus onClick={() => { concludeBattle(st); setGroup(null); }}>Return to the map</button>
@@ -223,10 +239,10 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
             <div className="card">
               <div className="eyebrow"><span>{SIDE_NAME[0]}</span><span>● round</span></div>
               {st.squads.filter((s) => s.side === 0).map((s, i) => <button key={s.id} className={'unit-row' + (s.id === selected ? ' sel' : '')} onClick={() => { setSelected(s.id); setInspect(null); sfx('click'); flag('select'); }}>
-                <span className="badge p" /><span className="grow"><div className="nm">{s.name}</div><div className="meta">{s.counts.knight}K · {s.counts.barbarian}B · {s.counts.archer}A — {status(s).split(' at ')[0]}</div><Bar v={100 - s.fatigue} color={s.fatigue < 40 ? '#7fa650' : s.fatigue < 70 ? '#d1a13c' : '#b8433a'} /></span><kbd>{i + 1}</kbd></button>)}
+                <span className="badge p" /><span className="grow"><div className="nm">{s.name}{s.vet ? <span className="stars"> {'★'.repeat(s.vet)}</span> : null}</div><div className="meta">{s.counts.knight}K · {s.counts.barbarian}B · {s.counts.archer}A — {status(s).split(' at ')[0]}</div><Bar v={100 - s.fatigue} color={s.fatigue < 40 ? '#7fa650' : s.fatigue < 70 ? '#d1a13c' : '#b8433a'} /></span><kbd>{i + 1}</kbd></button>)}
               <div className="eyebrow" style={{ marginTop: 8 }}><span>{SIDE_NAME[1]}</span><span>◆ diamond</span></div>
               {st.squads.filter((s) => s.side === 1).map((s) => <button key={s.id} className={'unit-row foe' + (s.id === inspect && !sel ? ' sel' : '')} onClick={() => { setInspect(s.id); setSelected(null); }}>
-                <span className="badge e" /><span className="grow"><div className="nm">{s.name}</div><div className="meta">{s.counts.knight}K · {s.counts.barbarian}B · {s.counts.archer}A</div></span></button>)}
+                <span className="badge e" /><span className="grow"><div className="nm">{s.name}{s.vet ? <span className="stars"> {'★'.repeat(s.vet)}</span> : null}</div><div className="meta">{s.counts.knight}K · {s.counts.barbarian}B · {s.counts.archer}A</div></span></button>)}
             </div>
             <div className="card hint">Village: {st.villageOwner === 0 ? 'yours — resupply there.' : st.villageOwner === 1 ? 'held by the enemy.' : 'unclaimed. Occupy Aldermere for a forward supply base.'}<br />Bars under each banner: readiness (top), supply (bottom).</div>
           </>}
@@ -235,12 +251,16 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
             <div className="card">
               <div className="eyebrow"><span>● {b.names[0]}</span><span>{FORMATIONS[b.formation[0]].name}</span></div><Troops c={mineAlive!} side={0} />
               <div className="eyebrow" style={{ marginTop: 6 }}><span>◆ {b.names[1]}</span><span>{FORMATIONS[b.formation[1]].name}</span></div><Troops c={theirsAlive!} side={1} />
+              {b.morale && b.phase !== 'deploy' && <div className="morale">
+                {[0, 1].map((sd) => <div key={sd} className="morale-row"><span>{sd === 0 ? 'Your morale' : 'Enemy morale'}</span><Bar v={Math.max(0, Math.min(100, b.morale[sd]))} color={b.retreat[sd] ? '#6b5a48' : b.morale[sd] < MORALE.waver ? '#c8523f' : sd === 0 ? '#b8433a' : '#5a6f93'} /><em>{b.routed?.[sd] ? 'Routed' : b.retreat[sd] ? 'Retreating' : wavering(b, sd as Side) ? 'Wavering' : (b.vet?.[sd] ?? 0) ? '★'.repeat(b.vet[sd]) : ''}</em></div>)}
+              </div>}
               {(b.fatigue[0] > 30 || b.fatigue[1] > 30) && <div className="hint" style={{ marginTop: 4 }}>{b.fatigue[0] > 30 ? `Your troops are tired (−${Math.round(b.fatigue[0] * LAND.fatigueFightPenalty)}% speed & blows). ` : ''}{b.fatigue[1] > 30 ? `The enemy is tired (−${Math.round(b.fatigue[1] * LAND.fatigueFightPenalty)}%).` : ''}</div>}
             </div>
             {b.phase === 'deploy' && <div className="card">
               <div className="eyebrow"><span>Formation</span></div>
               {(Object.keys(FORMATIONS) as FormationId[]).map((f) => <button key={f} className={'btn form-card' + (b.formation[0] === f ? ' on' : '')} onClick={() => { applyFormation(b, 0, f); sfx('click'); }}><b>{FORMATIONS[f].name}</b><span>{FORMATIONS[f].desc}</span></button>)}
               <button className="btn primary big" style={{ width: '100%' }} onClick={begin} title="Begin (Enter)">Begin battle</button>
+              <button className="btn" style={{ width: '100%', marginTop: 6 }} onClick={quick} title="Your captains fight it out with their own formation and orders. Instant, but they are less canny than you.">Quick resolve — let the captains fight</button>
             </div>}
             {b.phase === 'fight' && <div className="card">
               <div className="eyebrow"><span>Command</span><span>keys 1–4</span></div>
@@ -250,7 +270,7 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
               </div>
               <div className="eyebrow" style={{ marginTop: 8 }}><span>Orders</span><span>{group ? b.groups[0][group].order : ''}</span></div>
               <div className="grid2">{ORDERS.map((o) => <button key={o.id} className={'btn' + (group && b.groups[0][group].order === o.id ? ' on' : '')} onClick={() => giveOrder(o.id)} title={`${o.tip} (${o.key})`}>{o.name} <kbd>{o.key}</kbd></button>)}</div>
-              <button className="btn danger" style={{ width: '100%', marginTop: 6 }} disabled={b.retreat[0]} onClick={retreat} title="The whole squad runs for your edge of the field. Survivors escape toward Caer Wyn; runners can be cut down.">{b.retreat[0] ? 'Retreating…' : 'Retreat from battle'}</button>
+              <button className="btn danger" style={{ width: '100%', marginTop: 6 }} disabled={b.retreat[0] || !b.mayRetreat[0]} onClick={retreat} title={b.mayRetreat[0] ? 'The whole squad runs for your edge of the field. Survivors escape toward Caer Wyn; runners can be cut down.' : 'Your standard stands behind you — there is nowhere left to retreat.'}>{b.retreat[0] ? 'Retreating…' : b.mayRetreat[0] ? 'Retreat from battle' : 'Last stand — no retreat'}</button>
               <div className="hint" style={{ marginTop: 6 }}>Click the field to move the selected troops. The dashed fan shows archer range.</div>
             </div>}
           </>}

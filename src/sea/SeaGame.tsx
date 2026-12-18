@@ -6,8 +6,10 @@ import { save, remove } from '../core/storage';
 import { Vec, angNorm, dist } from '../core/util';
 import { Bar, Coach, CoachStep, Modal, PauseMenu, Toast, Tap, TopBar, ZoomControls, canvasPoint, useGameCanvas, useMapInput, useSettings, useToast } from '../ui/shell';
 import { CLASS, PORTS, SAIL_NAME, SEA, SHOT, SIDE_NAME, Shot, W, sailingName, pointOfSail } from './data';
-import { SeaState, Ship, Squadron, createSea, isDeep, orderSail, portFor, seaRoute, shipsOf, stepSea } from './sim';
-import { ARENA, Broadside, Unit, arcTarget, board, boardTarget, canBoard, concludeSeaBattle, fire, reloadTime, shipOf, tacTerrain } from './battle';
+import { SeaState, Ship, Squadron, createSea, isDeep, orderSail, portFor, seaRoute, shipsOf, stepSea, honours, power } from './sim';
+import { odds } from '../core/difficulty';
+import { rate } from '../core/rating';
+import { ARENA, Broadside, Unit, arcTarget, board, boardTarget, canBoard, concludeSeaBattle, fire, reloadTime, shipOf, tacTerrain, autoResolveSea } from './battle';
 import { drawSea, drawSeaBattle, drawShip, windFromName } from './render';
 import { SeaGuide } from '../ui/guides';
 import type { ResultData } from '../land/LandGame';
@@ -36,14 +38,14 @@ const ShipBars = ({ s }: { s: Ship }) => { const C = CLASS[s.cls], h = s.hull / 
   <div className="stat"><span>Crew {Math.round(s.crew)}</span><Bar v={s.crew} max={C.crew} color="#5d8fb5" title="Fewer hands: slower reloads, thinner broadsides, weaker boarders." /></div></>; };
 const ShipRow = ({ s, sel, onClick, note }: { s: Ship; sel?: boolean; onClick?: () => void; note?: string }) => { const C = CLASS[s.cls]; return (
   <button className={'unit-row' + (sel ? ' sel' : '') + (onClick ? '' : ' foe')} onClick={onClick}>
-    <ShipIcon s={s} /><span className="grow"><div className="nm">{s.cls === 'flag' ? '★ ' : ''}{s.name}</div><div className="meta">{C.name}{note ? ` · ${note}` : ''}</div>
+    <ShipIcon s={s} /><span className="grow"><div className="nm">{s.cls === 'flag' ? '★ ' : ''}{s.name}<span className="stars">{honours(s)}</span></div><div className="meta">{C.name}{note ? ` · ${note}` : ''}</div>
       <div className="row" style={{ gap: 2 }}><span className="grow"><Bar v={s.hull} max={C.hull} color={s.hull / C.hull > 0.5 ? '#7fa650' : s.hull / C.hull > 0.25 ? '#d1a13c' : '#b8433a'} title="Hull" /></span><span className="grow"><Bar v={s.rig} color="#b9ad8a" title="Sails" /></span><span className="grow"><Bar v={s.crew} max={C.crew} color="#5d8fb5" title="Crew" /></span></div></span>
   </button>); };
 
 export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onResult: (r: ResultData) => void; onRestart: () => void }) {
   const { settings, update, reduced } = useSettings();
   const stRef = useRef<SeaState>(null as any);
-  if (!stRef.current) stRef.current = p.resume ?? createSea(1000 + Math.floor(Math.random() * 9000));
+  if (!stRef.current) stRef.current = p.resume ?? createSea(1000 + Math.floor(Math.random() * 9000), settings.difficulty);
   const st = stRef.current;
   const [paused, setPaused] = useState(false), [speed, setSpeed] = useState(1);
   const [selected, setSelected] = useState<number | null>(null), [inspect, setInspect] = useState<number | null>(null), [shipSel, setShipSel] = useState<number | null>(null);
@@ -65,7 +67,8 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
     if (st.result && !ui.current.done) {
         ui.current.done = true; remove('save.sea'); sfx(st.result.winner === 0 ? 'win' : 'lose');
         const afloat = st.ships.filter((s) => s.side === 0 && !s.sunk).length;
-        setTimeout(() => p.onResult({ mode: 'sea', win: st.result!.winner === 0, reason: st.result!.reason, time: st.time, stats: [['Enemy ships sunk', st.stats.sunk], ['Prizes taken', st.stats.captured], ['Ships lost', st.stats.lost], ['Ships taken by the enemy', st.stats.taken], ['Battles fought', st.stats.battles], ['Ships under your flag', afloat]] }), 1400);
+        const r = rate('sea', st.result.winner === 0, st.time / 60, (st.stats.lost + st.stats.taken) / 5, st.diff ?? 'normal');
+        setTimeout(() => p.onResult({ mode: 'sea', win: st.result!.winner === 0, reason: st.result!.reason, time: st.time, diff: st.diff ?? 'normal', ...r, stats: [['Enemy ships sunk', st.stats.sunk], ['Prizes taken', st.stats.captured], ['Ships lost', st.stats.lost], ['Ships taken by the enemy', st.stats.taken], ['Battles fought', st.stats.battles], ['Ships under your flag', afloat]] }), 1400);
       }
   };
   const cam = useRef(newCam()).current;
@@ -116,6 +119,13 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
   const doBoard = () => { const u = need(); if (!u || !b) return; const t = boardTarget(st, b, u); if (!t) return say('No enemy ship to board.', true); const r = board(st, b, u, t); if (r.ok) say(`Boarders away! ${uship!.name} grapples ${shipOf(st, t).name}.`); else { sfx('deny'); say(r.reason!, true); } };
   const setMode = (m: Unit['mode'], all = false) => { if (!b) return; const us = all ? b.units.filter((u) => u.st === 'active' && shipOf(st, u).side === 0 && !u.grappled) : [need()].filter(Boolean) as Unit[]; for (const u of us) { u.mode = m; if (m === 'manual') { u.course = u.heading; u.wp = null; } } if (us.length) { sfx('order'); say(m === 'engage' ? 'Captains will engage the enemy on their own initiative.' : m === 'withdraw' ? 'Withdrawing — crowding sail for open water.' : 'You have the helm.'); } };
 
+  const quick = () => {
+    if (!b || b.phase !== 'fight') return;
+    autoResolveSea(st);
+    st.events = st.events.filter((e) => e.startsWith('battle-') || e === 'sunk' || e === 'capture').slice(-3);
+    setPaused(false);
+  };
+  const enemyOdds = (q: Squadron) => st.squadrons.filter((m) => m.side === 0).map((m) => ({ m, o: odds(power(st, m) / Math.max(1, power(st, q))) }));
   const onDown = (e: Tap) => {
     const w = toWorld(ui.current.view, ...Object.values(canvasPoint(e, canvasRef.current!)) as [number, number]);
     if (b) {
@@ -167,7 +177,8 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
     <div className="card">
       <h3><span className={'badge ' + (q.side === 0 ? 'p' : 'sea-e')} />{q.name}</h3>
       <div className="sub">{SIDE_NAME[q.side]} · {q.path.length ? `Under way — ${sailingName(q.heading, st.wind).toLowerCase()}` : port ? `Refitting at ${port.name}` : 'Hove to'}{isDeep(st, q) ? ' · deep draught' : ' · can cross shoals'}</div>
-      {shipsOf(st, q).map((s) => <div key={s.id} style={{ marginTop: 8 }}><div className="row"><ShipIcon s={s} /><b style={{ fontFamily: 'var(--serif)', fontSize: 16 }}>{s.cls === 'flag' ? '★ ' : ''}{s.name}</b><span className="hint">{CLASS[s.cls].name}{s.side !== s.origSide ? ' (prize)' : ''}</span></div><ShipBars s={s} /></div>)}
+      {shipsOf(st, q).map((s) => <div key={s.id} style={{ marginTop: 8 }}><div className="row"><ShipIcon s={s} /><b style={{ fontFamily: 'var(--serif)', fontSize: 16 }}>{s.cls === 'flag' ? '★ ' : ''}{s.name}<span className="stars">{honours(s)}</span></b><span className="hint">{CLASS[s.cls].name}{s.side !== s.origSide ? ' (prize)' : ''}</span></div><ShipBars s={s} /></div>)}
+      {q.side === 1 && <div className="odds"><div className="eyebrow"><span>Odds if you engage</span></div>{enemyOdds(q).map(({ m, o }) => <div key={m.id}><span>{m.name}</span><b style={{ color: o.color }}>{o.text}</b></div>)}</div>}
       {q.side === 0 && <div className="row" style={{ marginTop: 8 }}><button className="btn grow" disabled={!q.path.length} onClick={() => { q.path = []; say('Hove to.'); }}>Heave to</button><button className="btn grow" onClick={() => setSelected(null)}>Deselect</button></div>}
     </div>); };
   const ptT = unit && usable(unit) ? boardTarget(st, b!, unit) : null, cb = ptT && unit ? canBoard(st, b!, unit, ptT) : null;
@@ -198,10 +209,10 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
             <div className="card">
               <div className="eyebrow"><span>{SIDE_NAME[0]}</span><span>● round</span></div>
               {st.squadrons.filter((q) => q.side === 0).map((q, i) => <button key={q.id} className={'unit-row' + (q.id === selected ? ' sel' : '')} onClick={() => { setSelected(q.id); setInspect(null); sfx('click'); flag('select'); }}>
-                <span className="badge p" /><span className="grow"><div className="nm">{q.name}</div><div className="meta">{shipsOf(st, q).map((s) => (s.cls === 'flag' ? '★ ' : '') + s.name).join(', ')}</div></span><kbd>{i + 1}</kbd></button>)}
+                <span className="badge p" /><span className="grow"><div className="nm">{q.name}</div><div className="meta">{shipsOf(st, q).map((s) => (s.cls === 'flag' ? '★ ' : '') + s.name + honours(s)).join(', ')}</div></span><kbd>{i + 1}</kbd></button>)}
               <div className="eyebrow" style={{ marginTop: 8 }}><span>{SIDE_NAME[1]}</span><span>◆ diamond</span></div>
               {st.squadrons.filter((q) => q.side === 1).map((q) => <button key={q.id} className={'unit-row foe' + (q.id === inspect && !sel ? ' sel' : '')} onClick={() => { setInspect(q.id); setSelected(null); }}>
-                <span className="badge sea-e" /><span className="grow"><div className="nm">{q.name}</div><div className="meta">{shipsOf(st, q).map((s) => (s.cls === 'flag' ? '★ ' : '') + s.name).join(', ')}</div></span></button>)}
+                <span className="badge sea-e" /><span className="grow"><div className="nm">{q.name}</div><div className="meta">{shipsOf(st, q).map((s) => (s.cls === 'flag' ? '★ ' : '') + s.name + honours(s)).join(', ')}</div></span></button>)}
             </div>
             <div className="card hint">Ports (anchor marks): {PORTS.filter((x) => x.owner !== 1).map((x) => x.name).join(' and ')} repair your ships while they lie stopped inside the dashed ring.</div>
           </>}
@@ -210,6 +221,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
               <div className="eyebrow"><span>● Your ships</span><span>Tab cycles</span></div>
               {b.units.filter((u) => shipOf(st, u).side === 0).map((u) => { const s = shipOf(st, u); return <ShipRow key={u.ship} s={s} sel={u.ship === shipSel} onClick={() => { setShipSel(u.ship); sfx('click'); }} note={u.st === 'sunk' ? 'SUNK' : u.st === 'escaped' ? 'withdrawn' : u.grappled ? 'boarding!' : u.mode === 'manual' ? SAIL_NAME[u.sail] : u.mode} />; })}
               <div className="grid2" style={{ marginTop: 4 }}><button className="btn small" onClick={() => setMode('engage', true)} title="Every captain manoeuvres and fights on his own initiative.">All: engage</button><button className="btn small" onClick={() => setMode('withdraw', true)} title="Every ship runs for the edge of the action. A ship escapes once no enemy is close.">All: withdraw</button></div>
+              <button className="btn small" style={{ width: '100%', marginTop: 4 }} onClick={quick} title="Your captains fight the whole action on their own initiative — instantly.">Quick resolve — let the captains fight</button>
             </div>
             {unit && uship && <div className="card">
               <h3>{uship.cls === 'flag' ? '★ ' : ''}{uship.name}</h3>

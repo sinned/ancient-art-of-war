@@ -1,3 +1,4 @@
+import { Difficulty } from './difficulty';
 /** Storage wrapper that silently degrades to memory when localStorage is unavailable. */
 const mem = new Map<string, string>();
 const KEY = 'bnb.';
@@ -18,7 +19,8 @@ export function remove(k: string) {
   mem.delete(k);
   try { localStorage.removeItem(KEY + k); } catch { /* unavailable */ }
 }
-export type Settings = { muted: boolean; reducedMotion: boolean | null; tutorialDone: { land?: boolean; sea?: boolean } };
-export type Progress = { land?: { wins: number; best: number }; sea?: { wins: number; best: number } };
-export const loadSettings = (): Settings => ({ muted: false, reducedMotion: null, tutorialDone: {}, ...load<Partial<Settings>>('settings', {}) });
+export type Settings = { muted: boolean; reducedMotion: boolean | null; tutorialDone: { land?: boolean; sea?: boolean }; difficulty: Difficulty };
+export type ModeProgress = { wins: number; best: number; stars?: Partial<Record<Difficulty, number>> };
+export type Progress = { land?: ModeProgress; sea?: ModeProgress };
+export const loadSettings = (): Settings => ({ muted: false, reducedMotion: null, tutorialDone: {}, difficulty: 'normal', ...load<Partial<Settings>>('settings', {}) });
 export const loadProgress = (): Progress => load<Progress>('progress', {});

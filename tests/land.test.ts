@@ -144,7 +144,7 @@ describe('land: campaign', () => {
     let results = 0, wins = [0, 0];
     for (const seed of [11, 12, 13, 14, 15, 16]) {
       const st = createLand(seed); st.autoPlayer = true;
-      st.squads[3].role = 'garrison'; st.squads[1].via = 1; st.squads[2].via = 2;
+      st.squads[1].via = 1; st.squads[2].via = 2;
       let battles = 0;
       for (let i = 0; i < 30 * 60 * 30 && !st.result; i++) { if (st.battle?.phase === 'deploy') { battles++; beginFight(st); } stepLand(st, DT); }
       expect(battles).toBeGreaterThanOrEqual(3);

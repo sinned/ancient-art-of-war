@@ -1,6 +1,7 @@
 import { Vec, clamp, dist, rand, randRange, distToSeg } from '../core/util';
-import { ARCHER_MELEE, ARROW, Counts, FORMATIONS, FormationId, LAND, Side, T, TROOP, TYPES, TroopType, VERSUS } from './data';
+import { ARCHER_MELEE, ARROW, Counts, FORMATIONS, FormationId, LAND, MORALE, Side, T, TROOP, TYPES, TroopType, VERSUS, VET } from './data';
 import { LandState, Squad, checkAnnihilation, fortPos, routeTo, total } from './sim';
+import { diffOf } from '../core/difficulty';
 
 export type Order = 'hold' | 'advance' | 'attack' | 'fallback' | 'move';
 export const FIELD = { w: 1000, h: 600 };
@@ -11,7 +12,7 @@ export interface Soldier {
 }
 export interface Group { order: Order; ax: number; ay: number }
 export interface Arrow { x0: number; y0: number; x1: number; y1: number; t: number; dur: number; target: number; dmg: number; side: Side; hit: boolean }
-export interface BattleReport { winner: Side; terrain: T; start: [Counts, Counts]; end: [Counts, Counts]; fled: [boolean, boolean]; names: [string, string]; duration: number }
+export interface BattleReport { winner: Side; terrain: T; start: [Counts, Counts]; end: [Counts, Counts]; fled: [boolean, boolean]; names: [string, string]; duration: number; routed?: [boolean, boolean]; promoted?: string }
 export interface Battle {
   phase: 'deploy' | 'fight' | 'over'; time: number; terrain: T; defender: Side | -1;
   soldiers: Soldier[]; groups: [Record<TroopType, Group>, Record<TroopType, Group>];
@@ -21,7 +22,8 @@ export interface Battle {
   hill: null | { x: number; y: number; rx: number; ry: number };
   squads: [number, number]; names: [string, string]; start: [Counts, Counts]; fatigue: [number, number];
   aiT: number; lastHit: [number, number]; mayRetreat: [boolean, boolean]; report: BattleReport | null;
-  fx: { x: number; y: number; t: number; kind: 'dust' | 'hit' | 'miss' }[];
+  fx: { x: number; y: number; t: number; kind: 'dust' | 'hit' | 'miss' | 'text'; text?: string; color?: string }[];
+  morale: [number, number]; vet: [number, number]; routed: [boolean, boolean]; shake: number; lastBlow?: number; auto?: boolean;
 }
 
 /** Soldier positions for a formation, facing +x, relative to the squad centre. */
@@ -83,7 +85,8 @@ export function createBattle(st: LandState, a: Squad, e: Squad, terrain: T, defe
     phase: 'deploy', time: 0, terrain, defender, soldiers, groups: [grp(), grp()], formation: ['line', 'line'], retreat: [false, false], arrows: [],
     obstacles: [], barrier: null, hill: null, squads: [a.id, e.id], names: [a.name, e.name],
     start: [{ ...a.counts }, { ...e.counts }], fatigue: [a.fatigue, e.fatigue], aiT: 0.5, lastHit: [-99, -99],
-    mayRetreat: [true, e.role !== 'garrison'], report: null, fx: [],
+    mayRetreat: [dist(a, fortPos(0)) > 80, e.role !== 'garrison' && dist(e, fortPos(1)) > 80], report: null, fx: [],
+    morale: [moraleStart(st, a), moraleStart(st, e)], vet: [a.vet ?? 0, e.vet ?? 0], routed: [false, false], shake: 0,
   };
   const r = st.rng;
   const scatter = (n: number, kind: 'tree' | 'house' | 'rock', rad: number, x0: number, x1: number) => {
@@ -106,6 +109,13 @@ export function createBattle(st: LandState, a: Squad, e: Squad, terrain: T, defe
   return b;
 }
 
+function moraleStart(st: LandState, q: Squad) {
+  return MORALE.base - q.fatigue * MORALE.fatiguePenalty + (q.vet ?? 0) * MORALE.perStar + (q.side === 1 && st.diff === 'hard' ? MORALE.hardBonus : 0);
+}
+/** Damage multiplier from veterancy and wavering morale. */
+export const blowMul = (b: Battle, side: Side) => (1 + VET.dmg * (b.vet?.[side] ?? 0)) * (b.morale && b.morale[side] < MORALE.waver ? MORALE.waverMul : 1);
+export const wavering = (b: Battle, side: Side) => !!b.morale && b.morale[side] < MORALE.waver && !b.retreat[side];
+
 function aiFormation(b: Battle, side: Side, st: LandState): FormationId {
   const c = countAlive(b, side), n = total(c), foe = countAlive(b, (1 - side) as Side);
   if (b.defender === side) return 'line';
@@ -117,7 +127,19 @@ function aiFormation(b: Battle, side: Side, st: LandState): FormationId {
 export function beginFight(st: LandState) {
   const b = st.battle; if (!b || b.phase !== 'deploy') return;
   b.phase = 'fight';
-  if (st.autoPlayer) applyFormation(b, 0, aiFormation(b, 0, st));
+  if (st.autoPlayer || b.auto) applyFormation(b, 0, aiFormation(b, 0, st));
+}
+/** Hand the battle to your captains and fight it out instantly. */
+export function autoResolve(st: LandState) {
+  const b = st.battle; if (!b || b.phase !== 'deploy') return;
+  b.auto = true; beginFight(st);
+  for (let i = 0; i < 30 * 400 && (b.phase as Battle['phase']) === 'fight'; i++) stepBattle(st, 1 / 30);
+  b.fx = []; b.arrows = [];
+}
+function centroid(b: Battle, side: Side): Vec | null {
+  let x = 0, y = 0, n = 0;
+  for (const s of b.soldiers) if (s.side === side && s.st === 0) { x += s.x; y += s.y; n++; }
+  return n ? { x: x / n, y: y / n } : null;
 }
 export function groupCentroid(b: Battle, side: Side, t: TroopType): Vec | null {
   let x = 0, y = 0, n = 0;
@@ -180,10 +202,17 @@ function constrain(b: Battle, s: Soldier, px: number) {
 }
 
 function hurt(st: LandState, b: Battle, s: Soldier, dmg: number) {
+  b.lastBlow = b.time;
+  if (s.side === 0 && !st.autoPlayer) dmg *= diffOf(st).foeDmg;
   s.hp -= dmg; s.hit = 0.25;
   if (s.hp <= 0 && s.st === 0) {
     s.st = 1; s.deadT = 0; st.events.push('death');
     if (s.side === 0) st.stats.losses++; else st.stats.kills++;
+    if (b.morale) {
+      const n = Math.max(4, total(b.start[s.side])), foe = 1 - s.side;
+      b.morale[s.side] -= MORALE.death / n;
+      b.morale[foe] = Math.min(MORALE.base + 40, b.morale[foe] + MORALE.kill);
+    }
   }
 }
 
@@ -192,11 +221,28 @@ export function stepBattle(st: LandState, dt: number) {
   if (!b) return;
   for (const s of b.soldiers) { if (s.st === 1) s.deadT += dt; s.atk = Math.max(0, s.atk - dt * 3); s.hit = Math.max(0, s.hit - dt); }
   for (const f of b.fx) f.t += dt;
-  b.fx = b.fx.filter((f) => f.t < 0.7);
+  b.fx = b.fx.filter((f) => f.t < (f.kind === 'text' ? 2.4 : 0.7));
   if (b.phase !== 'fight') return;
   b.time += dt;
+  b.shake = Math.max(0, (b.shake ?? 0) - dt * 2.5);
+  if (b.morale) for (const side of [0, 1] as Side[]) {
+    const foe = (1 - side) as Side;
+    if (bStrength(b, side) < MORALE.outnumberedRatio * bStrength(b, foe)) b.morale[side] -= MORALE.outnumbered * dt;
+    if (b.morale[side] <= 0 && !b.retreat[side]) {
+      if (b.mayRetreat[side]) {
+        b.retreat[side] = true; b.routed[side] = true; st.events.push('rout');
+        const c = centroid(b, side);
+        if (c) b.fx.push({ x: c.x, y: c.y - 50, t: 0, kind: 'text', text: side === 0 ? 'Your troops break!' : 'The enemy breaks!', color: side === 0 ? '#ffd2c4' : '#fff1c2' });
+      } else b.morale[side] = 0;
+    }
+  }
+  // stalemate breaker: after 30s without a blow the weaker-hearted side gives up the field
+  if (b.time - (b.lastBlow ?? 0) > 30) {
+    const side: Side = (b.morale?.[0] ?? 0) <= (b.morale?.[1] ?? 0) ? 0 : 1, quit = b.mayRetreat[side] ? side : ((1 - side) as Side);
+    if (b.mayRetreat[quit] && !b.retreat[quit]) { b.retreat[quit] = true; b.lastBlow = b.time; }
+  }
   b.aiT -= dt;
-  if (b.aiT <= 0) { b.aiT = 0.8; battleAI(b, 1); if (st.autoPlayer) battleAI(b, 0); }
+  if (b.aiT <= 0) { b.aiT = 0.8 * diffOf(st).aiDelay; battleAI(b, 1); if (st.autoPlayer || b.auto) battleAI(b, 0); }
   const alive = b.soldiers.filter((s) => s.st === 0);
   const foesOf = [alive.filter((s) => s.side === 1), alive.filter((s) => s.side === 0)];
   // group anchors
@@ -250,6 +296,7 @@ export function stepBattle(st: LandState, dt: number) {
           if (score < best) { best = score; tg = e; }
         }
         if (tg) shoot(st, b, s, tg, fm);
+        else if (g.order !== 'hold' && g.order !== 'fallback') moveToward(b, s, ne.x, ne.y, speed, dt); // close to bow range
       }
       if (!moved) s.face = ne.x > s.x ? 1 : -1;
       continue;
@@ -274,7 +321,15 @@ export function stepBattle(st: LandState, dt: number) {
         if (s.cd <= 0) {
           let dmg = P.dmg * VERSUS[s.type][tg.type] * fm * randRange(st.rng, 0.85, 1.15);
           if (onHill(b, s) && !onHill(b, tg)) dmg *= ARROW.hillDmg;
-          if (!s.charged) { s.charged = true; if (g.order === 'attack' || g.order === 'advance') dmg *= F.charge; }
+          dmg *= blowMul(b, s.side);
+          if (!s.charged) {
+            s.charged = true;
+            if (g.order === 'attack' || g.order === 'advance') {
+              dmg *= F.charge; if (b.morale) b.morale[tg.side] -= MORALE.chargeShock * F.charge;
+              b.shake = Math.min(1, b.shake + 0.12 * F.charge);
+              for (let k = 0; k < 3; k++) b.fx.push({ x: s.x + randRange(st.rng, -10, 10), y: s.y + randRange(st.rng, -4, 6), t: -k * 0.05, kind: 'dust' });
+            }
+          }
           s.cd = P.cd; s.atk = 1; hurt(st, b, tg, dmg);
           b.fx.push({ x: (s.x + tg.x) / 2, y: (s.y + tg.y) / 2 - 8, t: 0, kind: 'hit' }); st.events.push('clash');
         }
@@ -315,7 +370,7 @@ export function stepBattle(st: LandState, dt: number) {
     const winner: Side = n0 ? 0 : n1 ? 1 : (b.retreat[0] ? 1 : 0);
     b.report = {
       winner, terrain: b.terrain, start: b.start, end: [countAlive(b, 0, true), countAlive(b, 1, true)],
-      fled: [b.retreat[0] && total(countAlive(b, 0, true)) > 0, b.retreat[1] && total(countAlive(b, 1, true)) > 0], names: b.names, duration: b.time,
+      fled: [b.retreat[0] && total(countAlive(b, 0, true)) > 0, b.retreat[1] && total(countAlive(b, 1, true)) > 0], names: b.names, duration: b.time, routed: [...(b.routed ?? [false, false])] as [boolean, boolean],
     };
     st.events.push(winner === 0 ? 'battle-won' : 'battle-lost');
     if (st.autoPlayer) concludeBattle(st);
@@ -334,6 +389,7 @@ function shoot(st: LandState, b: Battle, s: Soldier, tg: Soldier, fm: number) {
   let dmg = TROOP.archer.dmg * VERSUS.archer[tg.type] * randRange(st.rng, 0.85, 1.15);
   if (tg.type !== 'archer') dmg *= TF.meleeArrowTaken < 1 && tgG.order === 'attack' ? 1 : TF.meleeArrowTaken;
   if (onHill(b, s) && !onHill(b, tg)) dmg *= ARROW.hillDmg;
+  dmg *= blowMul(b, s.side);
   const off = hit ? 0 : 14 + rand(st.rng) * 16, oa = rand(st.rng) * 6.28;
   b.arrows.push({ x0: s.x, y0: s.y - 10, x1: tg.x + Math.cos(oa) * off, y1: tg.y + Math.sin(oa) * off, t: 0, dur: Math.max(0.25, d / ARROW.speed), target: tg.id, dmg, side: s.side, hit });
   st.events.push('arrow');
@@ -376,6 +432,10 @@ export function concludeBattle(st: LandState) {
     sq.fatigue = clamp(sq.fatigue + LAND.battleFatigue, 0, 100);
     sq.path = []; sq.immune = 2;
     if (total(sq.counts) === 0) { st.squads = st.squads.filter((q) => q !== sq); continue; }
+    if (rep.winner === side && (sq.vet ?? 0) < VET.max && total(rep.start[1 - side]) - total(rep.end[1 - side]) >= 2) {
+      sq.vet = (sq.vet ?? 0) + 1;
+      if (side === 0) rep.promoted = `${sq.name} earned a battle honour (${'★'.repeat(sq.vet)}) — +${Math.round(VET.dmg * 100 * sq.vet)}% damage.`;
+    }
     if (rep.winner !== side) {
       const home = fortPos(side), r = routeTo(sq, home.x, home.y);
       let left = LAND.retreatDistance;

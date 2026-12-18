@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Progress, Settings, load, loadProgress, loadSettings, remove, save } from './core/storage';
 import { setMuted, sfx, unlockAudio } from './core/audio';
 import { fmtTime } from './core/util';
+import { DIFF, DIFFICULTIES } from './core/difficulty';
 import { Modal, SettingsCtx } from './ui/shell';
 import { LandGuide, SeaGuide } from './ui/guides';
 import { LandGame, ResultData } from './land/LandGame';
@@ -52,7 +53,12 @@ export function App() {
   const ctx = { settings, update, reduced };
   const start = (mode: Mode, resume: any = null) => { sfx('order'); if (!resume) remove('save.' + mode); setScreen({ k: 'game', mode, resume, n: Date.now() }); };
   const finish = (data: ResultData) => {
-    if (data.win) setProgress((p) => { const o = p[data.mode], n = { ...p, [data.mode]: { wins: (o?.wins ?? 0) + 1, best: o ? Math.min(o.best, data.time) : data.time } }; save('progress', n); return n; });
+    if (data.win) setProgress((p) => {
+      const o = p[data.mode], stars = { ...(o?.stars ?? {}) };
+      stars[data.diff] = Math.max(stars[data.diff] ?? 0, data.stars);
+      const n = { ...p, [data.mode]: { wins: (o?.wins ?? 0) + 1, best: o ? Math.min(o.best, data.time) : data.time, stars } };
+      save('progress', n); return n;
+    });
     setScreen({ k: 'result', data });
   };
 
@@ -71,6 +77,11 @@ export function App() {
           <p className="lead">{B.lead}</p>
           <div className="objbox"><b>Objective</b>{B.objective}</div>
           <ul>{B.points.map((t, i) => <li key={i}>{t}</li>)}</ul>
+          <div className="diff" role="radiogroup" aria-label="Difficulty">
+            <span className="diff-h">Difficulty</span>
+            <div className="row">{DIFFICULTIES.map((d) => <button key={d} role="radio" aria-checked={settings.difficulty === d} className={'btn' + (settings.difficulty === d ? ' on' : '')} onClick={() => { sfx('click'); update({ difficulty: d }); }}>{DIFF[d].name}</button>)}</div>
+            <p className="hint">{DIFF[settings.difficulty].blurb}</p>
+          </div>
           <label className="row" style={{ margin: '10px 0', cursor: 'pointer' }}><input type="checkbox" checked={!settings.tutorialDone[screen.mode]} onChange={(e) => update({ tutorialDone: { ...settings.tutorialDone, [screen.mode]: !e.target.checked } })} /> Show the short interactive lessons</label>
           <div className="row wrap">
             <button className="btn primary big" autoFocus onClick={() => start(screen.mode)}>Begin the campaign</button>
@@ -86,7 +97,11 @@ export function App() {
       <div className="screen"><div className="sheet results">
         <div className="title"><div className="over">{BRIEF[d.mode].title} · {fmtTime(d.time)} on campaign</div></div>
         <h1 className={d.win ? 'win' : 'loss'}>{d.win ? 'Victory' : 'Defeat'}</h1>
+        {d.win && <div className="rating" aria-label={`${d.stars} of 3 stars`}>{[1, 2, 3].map((i) => <span key={i} className={i <= d.stars ? 'on' : ''}>★</span>)}</div>}
+        {d.win && <div className="rank">{d.title} <small>· {DIFF[d.diff].name}</small></div>}
         <p className="lead">{d.reason}</p>
+        {d.win && <ul className="notes">{d.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+        {!d.win && d.diff !== 'easy' && <p className="hint">Tip: the {DIFF.easy.name} difficulty on the briefing screen gives a gentler enemy while you learn.</p>}
         <div className="rule">❦</div>
         <div className="statgrid">{d.stats.map(([k, v]) => <div key={k}><b>{v}</b><span>{k}</span></div>)}</div>
         <div className="acts-c">
@@ -118,7 +133,7 @@ export function App() {
                   <div className="acts">
                     <button className="btn primary big" onClick={() => { sfx('click'); setScreen({ k: 'brief', mode: m }); }}>{m === 'land' ? 'Take the field' : 'Put to sea'}</button>
                     {saved && !saved.result && <button className="btn big" onClick={() => start(m, saved)}>Continue ({fmtTime(saved.time)})</button>}
-                    {pr && <span className="medal">★ Won {pr.wins}× · best {fmtTime(pr.best)}</span>}
+                    {pr && <span className="medal">Won {pr.wins}× · best {fmtTime(pr.best)}{DIFFICULTIES.filter((d) => pr.stars?.[d]).map((d) => <span key={d} className="medal-d" title={`Best on ${DIFF[d].name}`}> · {DIFF[d].name} {'★'.repeat(pr.stars![d]!)}</span>)}</span>}
                   </div>
                 </div>
               </div>
