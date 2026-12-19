@@ -4,7 +4,7 @@ import { camView, newCam } from '../core/camera';
 import { sfx } from '../core/audio';
 import { save, remove } from '../core/storage';
 import { Vec, angNorm, dist } from '../core/util';
-import { Bar, Coach, CoachStep, Modal, PauseMenu, Toast, Tap, TopBar, ZoomControls, canvasPoint, useGameCanvas, useMapInput, useSettings, useToast } from '../ui/shell';
+import { Bar, Coach, CoachStep, Modal, PauseMenu, Toast, Tap, TopBar, TOUCH, Click, click, RC, ZoomControls, RotateHint, canvasPoint, useGameCanvas, useMapInput, useSettings, useToast } from '../ui/shell';
 import { CLASS, PORTS, SAIL_NAME, SEA, SHOT, SIDE_NAME, Shot, W, sailingName, pointOfSail } from './data';
 import { SeaState, Ship, Squadron, createSea, isDeep, orderSail, portFor, seaRoute, shipsOf, stepSea, honours, power } from './sim';
 import { odds } from '../core/difficulty';
@@ -15,14 +15,14 @@ import { SeaGuide } from '../ui/guides';
 import type { ResultData } from '../land/LandGame';
 
 const COACH: CoachStep[] = [
-  { text: <>Your squadrons lie off Port Sable inside <b>round rings</b>. <b>Click one</b> to select it.</>, wait: 'select' },
-  { text: <>Now <b>click open water</b> to set a course (right-click works too). The route bends around land — and around the wind.</>, wait: 'move' },
+  { text: <>Your squadrons lie off Port Sable inside <b>round rings</b>. <b>{Click} one</b> to select it.</>, wait: 'select' },
+  { text: <>Now <b>{click} open water</b> to set a course{RC}. The route bends around land — and around the wind.</>, wait: 'move' },
   { text: <>The <b>compass</b> shows the wind. No ship can sail into the wind’s eye; she is fastest with it on her beam or quarter. The wind shifts as the day goes on.</>, button: 'Aye' },
-  { text: <>Pale stippled <b>shoals</b> stop your heavy ships but not frigates. A squadron lying stopped inside a port’s dashed ring is <b>repaired and re-crewed</b>. Press <kbd>Space</kbd> to pause at any time.</>, button: 'Aye' },
+  { text: <>Pale stippled <b>shoals</b> stop your heavy ships but not frigates. A squadron lying stopped inside a port’s dashed ring is <b>repaired and re-crewed</b>. {TOUCH ? <>Tap <b>❚❚</b></> : <>Press <kbd>Space</kbd></>} to pause at any time.</>, button: 'Aye' },
   { text: <>Sink or capture the enemy flagship — she wears a <b>gold star</b> and lies at Blackwater. Guard your own <i>Sovereign</i>, starred in ivory. Squadrons close together join the same battle.</>, button: 'Make sail' },
 ];
 const BATTLE_COACH: CoachStep[] = [
-  { text: <>Battle stations! <b>Select one of your ships</b>, then <b>click the water</b> to set her course — or steer with <kbd>A</kbd> / <kbd>D</kbd>.</>, wait: 'course' },
+  { text: <>Battle stations! <b>Select one of your ships</b>, then <b>{click} the water</b> to set her course — or steer with <kbd>A</kbd> / <kbd>D</kbd>.</>, wait: 'course' },
   { text: <>The gold fans are her <b>broadsides</b>. Bring an enemy inside one and the guns fire when loaded (or press <kbd>Q</kbd> / <kbd>E</kbd>). Keep out of the red <b>no-go</b> wedge — that is the wind’s eye.</>, button: 'Aye' },
   { text: <>Cross an enemy’s bow or stern to <b>rake</b> her. A battered ship can be <b>boarded</b>: lay alongside at her speed and press Board. “Engage” lets a captain fight on his own.</>, button: 'Aye' },
 ];
@@ -98,7 +98,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
   });
 
   const b = st.battle;
-  const sqAt = (w: Vec) => { let best: Squadron | null = null, bd = 34; for (const q of st.squadrons) { const d = dist(q, w); if (d < bd) { bd = d; best = q; } } return best; };
+  const sqAt = (w: Vec) => { let best: Squadron | null = null, bd = Math.max(34, 26 / ui.current.view.scale); for (const q of st.squadrons) { const d = dist(q, w); if (d < bd) { bd = d; best = q; } } return best; };
   const sel = st.squadrons.find((q) => q.id === selected && q.side === 0) ?? null;
   useEffect(() => { if (selected != null && !sel) setSelected(null); });
   const unit = b ? b.units.find((u) => u.ship === shipSel && shipOf(st, u).side === 0) ?? null : null;
@@ -109,7 +109,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
     if (!sel) return;
     const tq = sqAt(w), dest = tq && tq.side === 1 ? { x: tq.x, y: tq.y } : w;
     const r = orderSail(st, sel.id, dest.x, dest.y);
-    if (r.ok) { sfx('order'); say(tq && tq.side === 1 ? `${sel.name} will close with ${tq.name}.` : `${sel.name}: course laid.`); flag('move'); }
+    if (r.ok) { sfx('order'); say(tq && tq.side === 1 ? `${sel.name} will close with ${tq.name} — odds: ${odds(power(st, sel) / Math.max(1, power(st, tq))).text.toLowerCase()}.` : `${sel.name}: course laid.`); flag('move'); }
     else { sfx('deny'); say(r.reason!, true); ui.current.badAt = w; ui.current.badT = performance.now() / 1000; }
   };
   const need = (): Unit | null => { if (!b) return null; if (!unit) { say('Select one of your ships first.', true); return null; } if (unit.st !== 'active') { say(`${uship!.name} is out of the fight.`, true); return null; } if (unit.grappled) { say('Her crew is fighting hand to hand.', true); return null; } return unit; };
@@ -130,7 +130,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
     const w = toWorld(ui.current.view, ...Object.values(canvasPoint(e, canvasRef.current!)) as [number, number]);
     if (b) {
       if (b.phase === 'over') return;
-      let hit: Unit | null = null, bd = 50;
+      let hit: Unit | null = null, bd = Math.max(50, 26 / ui.current.view.scale);
       for (const u of b.units) if (u.st === 'active') { const d = dist(u, w); if (d < bd) { bd = d; hit = u; } }
       if (hit && shipOf(st, hit).side === 0 && e.button === 0) { setShipSel(hit.ship); sfx('click'); return; }
       const u = need(); if (!u) return;
@@ -191,6 +191,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
         <div className="stage">
           <canvas ref={canvasRef} {...input} />
           <ZoomControls cam={cam} />
+          <RotateHint />
           {!b && coach >= 0 && <Coach steps={COACH} index={coach} onNext={nextCoach} onSkip={skipCoach} />}
           {b && b.phase !== 'over' && bcoach >= 0 && <Coach steps={BATTLE_COACH} index={bcoach} onNext={nextB} onSkip={skipCoach} />}
           {paused && !menu && !help && <div className="paused-tag">PAUSED</div>}
@@ -203,7 +204,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
         </div>
         <aside className="panel">
           {!b && <>
-            {sel ? <SqCard q={sel} /> : insp ? <SqCard q={insp} /> : <div className="card"><h3>Your command</h3><div className="sub">Select a squadron below or on the chart, then click open water to set a course. With a squadron selected, click an enemy to close with her.</div></div>}
+            {sel ? <SqCard q={sel} /> : insp ? <SqCard q={insp} /> : <div className="card"><h3>Your command</h3><div className="sub">Select a squadron below or on the chart, then {click} open water to set a course. With a squadron selected, {click} an enemy to close with her.</div></div>}
             <div className="card"><div className="eyebrow"><span>Wind</span><span>from {windFromName(st.wind)}</span></div>
               <div className="hint">{sel ? (sel.path.length ? `${sailingName(sel.heading, st.wind)} — ${Math.round(pointOfSail(sel.heading, st.wind) * 100)}% speed.` : 'Set a course to see how she lies to the wind.') : 'Ships cannot sail into the wind’s eye. A reach is fastest.'}</div></div>
             <div className="card">
@@ -221,7 +222,7 @@ export function SeaGame(p: { resume?: SeaState | null; onExit: () => void; onRes
               <div className="eyebrow"><span>● Your ships</span><span>Tab cycles</span></div>
               {b.units.filter((u) => shipOf(st, u).side === 0).map((u) => { const s = shipOf(st, u); return <ShipRow key={u.ship} s={s} sel={u.ship === shipSel} onClick={() => { setShipSel(u.ship); sfx('click'); }} note={u.st === 'sunk' ? 'SUNK' : u.st === 'escaped' ? 'withdrawn' : u.grappled ? 'boarding!' : u.mode === 'manual' ? SAIL_NAME[u.sail] : u.mode} />; })}
               <div className="grid2" style={{ marginTop: 4 }}><button className="btn small" onClick={() => setMode('engage', true)} title="Every captain manoeuvres and fights on his own initiative.">All: engage</button><button className="btn small" onClick={() => setMode('withdraw', true)} title="Every ship runs for the edge of the action. A ship escapes once no enemy is close.">All: withdraw</button></div>
-              <button className="btn small" style={{ width: '100%', marginTop: 4 }} onClick={quick} title="Your captains fight the whole action on their own initiative — instantly.">Quick resolve — let the captains fight</button>
+              <button className="btn small" style={{ width: '100%', marginTop: 4 }} onClick={quick} title="Your captains fight the whole action on their own initiative — instantly.">⚡ Quick resolve</button>
             </div>
             {unit && uship && <div className="card">
               <h3>{uship.cls === 'flag' ? '★ ' : ''}{uship.name}</h3>
