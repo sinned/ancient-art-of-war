@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { Settings } from '../core/storage';
+import { Settings, load, save } from '../core/storage';
 import { fmtTime } from '../core/util';
 import { Cam, panBy, resetCam, zoomAt } from '../core/camera';
 
@@ -39,20 +39,43 @@ export const canvasPoint = (e: { clientX: number; clientY: number }, cv: HTMLCan
 
 export function TopBar(p: { scenario: string; objective: string; time: number; paused: boolean; setPaused: (v: boolean) => void; speed: number; setSpeed: (v: number) => void; onMenu: () => void; onHelp: () => void; locked?: string }) {
   const { settings, update } = useSettings();
+  const [open, setOpen] = useState(false);
+  const fs = useFullscreen();
   return (
     <header className="topbar">
-      <button className="btn ghost" onClick={p.onMenu} title="Menu (Esc)" aria-label="Menu">☰</button>
+      <button className="btn ghost icon" onClick={p.onMenu} title="Menu (Esc)" aria-label="Menu">☰</button>
       <div className="scn"><span className="scn-name">{p.scenario}</span></div>
-      <div className="objective" title="Current objective"><span className="obj-mark">◆</span><span><b>Objective</b> {p.objective}</span></div>
+      <button className={'objective' + (open ? ' open' : '')} title="Current objective — tap to expand" onClick={() => setOpen((v) => !v)} aria-expanded={open}><span className="obj-mark">◆</span><span className="obj-text"><b>Objective</b> {p.objective}</span></button>
       <div className="clock" title="Campaign time">{fmtTime(p.time)}</div>
       <div className="seg" role="group" aria-label="Time controls">
-        <button className={'btn' + (p.paused ? ' on' : '')} onClick={() => p.setPaused(!p.paused)} title="Pause / resume (Space)" aria-pressed={p.paused}>{p.paused ? '▶ Resume' : '❚❚ Pause'}</button>
+        <button className={'btn' + (p.paused ? ' on' : '')} onClick={() => p.setPaused(!p.paused)} title="Pause / resume (Space)" aria-pressed={p.paused} aria-label={p.paused ? 'Resume' : 'Pause'}>{p.paused ? '▶' : '❚❚'}<span className="lbl">{p.paused ? ' Resume' : ' Pause'}</span></button>
         {[1, 2, 4].map((s) => <button key={s} className={'btn' + (p.speed === s && !p.paused ? ' on' : '')} onClick={() => { p.setSpeed(s); p.setPaused(false); }} title={`Speed ${s}×`}>{s}×</button>)}
       </div>
-      <button className="btn ghost" onClick={() => update({ muted: !settings.muted })} title={settings.muted ? 'Sound is off — click to enable' : 'Mute sound'} aria-pressed={settings.muted}>{settings.muted ? '🔇 Sound off' : '🔊 Sound on'}</button>
-      <button className="btn ghost" onClick={p.onHelp} title="Controls and rules">? Guide</button>
+      <button className="btn ghost icon" onClick={() => update({ muted: !settings.muted })} title={settings.muted ? 'Sound is off — tap to enable' : 'Mute sound'} aria-label={settings.muted ? 'Sound off' : 'Sound on'} aria-pressed={settings.muted}>{settings.muted ? '🔇' : '🔊'}<span className="lbl">{settings.muted ? ' Sound off' : ' Sound on'}</span></button>
+      {fs.can && <button className="btn ghost icon fs" onClick={fs.toggle} title={fs.on ? 'Leave full screen' : 'Full screen'} aria-label="Toggle full screen">{fs.on ? '⤡' : '⛶'}</button>}
+      <button className="btn ghost icon" onClick={p.onHelp} title="Controls and rules" aria-label="Guide">?<span className="lbl"> Guide</span></button>
     </header>
   );
+}
+/** Full-screen toggle where the browser supports it (not on iPhone Safari, which has no element full screen). */
+export function useFullscreen() {
+  const d = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
+  const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  const can = !!(el.requestFullscreen || el.webkitRequestFullscreen);
+  const [on, setOn] = useState(!!(d.fullscreenElement || d.webkitFullscreenElement));
+  useEffect(() => {
+    const f = () => setOn(!!(d.fullscreenElement || d.webkitFullscreenElement));
+    document.addEventListener('fullscreenchange', f); document.addEventListener('webkitfullscreenchange', f);
+    return () => { document.removeEventListener('fullscreenchange', f); document.removeEventListener('webkitfullscreenchange', f); };
+  }, []);
+  const toggle = () => {
+    try {
+      if (d.fullscreenElement || d.webkitFullscreenElement) (document.exitFullscreen ?? d.webkitExitFullscreen)?.call(document);
+      else if (el.requestFullscreen) el.requestFullscreen().then(() => (screen.orientation as any)?.lock?.('landscape').catch(() => {})).catch(() => {});
+      else el.webkitRequestFullscreen?.();
+    } catch { /* not allowed */ }
+  };
+  return { can, on, toggle };
 }
 export function Bar(p: { v: number; max?: number; color: string; label?: string; title?: string }) {
   const f = Math.max(0, Math.min(1, p.v / (p.max ?? 100)));
@@ -110,6 +133,13 @@ export function PauseMenu(p: { onResume: () => void; onRestart: () => void; onQu
 }
 
 /** Pointer data the game handlers need; clicks are delivered on release so a drag can pan instead. */
+/** True on phones and tablets: instructions say "tap" and keyboard hints are hidden. */
+export const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+export const Click = TOUCH ? 'Tap' : 'Click';
+export const click = TOUCH ? 'tap' : 'click';
+const RC = TOUCH ? '' : ' (right-click works too)';
+export { RC };
+
 export interface Tap { clientX: number; clientY: number; button: number; pointerType: string }
 
 /**
@@ -187,4 +217,11 @@ export function ZoomControls({ cam }: { cam: Cam }) {
       <button className="btn" title="Show whole map (0)" aria-label="Reset zoom" onClick={() => resetCam(cam)} disabled={cam.z <= 1.001}>⤢</button>
     </div>
   );
+}
+
+/** Portrait phones: suggest turning sideways for a bigger map. Shown until dismissed. */
+export function RotateHint() {
+  const [hide, setHide] = useState(() => load<boolean>('rotateHintDone', false));
+  if (hide) return null;
+  return <div className="rotate-hint" role="note">⟲ Turn sideways for a bigger map<button aria-label="Dismiss" onClick={() => { save('rotateHintDone', true); setHide(true); }}>×</button></div>;
 }

@@ -6,7 +6,7 @@ import { save, remove } from '../core/storage';
 import { Vec, dist } from '../core/util';
 import { Difficulty, odds } from '../core/difficulty';
 import { rate } from '../core/rating';
-import { Bar, Coach, CoachStep, Modal, PauseMenu, Toast, Tap, TopBar, ZoomControls, canvasPoint, useGameCanvas, useMapInput, useSettings, useToast } from '../ui/shell';
+import { Bar, Coach, CoachStep, Modal, PauseMenu, Toast, Tap, TopBar, TOUCH, Click, click, RC, ZoomControls, RotateHint, canvasPoint, useGameCanvas, useMapInput, useSettings, useToast } from '../ui/shell';
 import { FORMATIONS, FormationId, LAND, MORALE, MUSTER, START_SQUADS, PLACES, SIDE_NAME, Side, T, TERRAIN_NAME, TROOP, TYPES, TroopType, WORLD, tileAt } from './data';
 import { LandState, Squad, strength, createLand, orderHalt, orderMove, routeTo, stepLand, total, fortPos, villagePos } from './sim';
 import { FIELD, Order, autoResolve, wavering, applyFormation, beginFight, concludeBattle, countAlive, setOrder, setRetreat } from './battle';
@@ -16,15 +16,15 @@ import { LandGuide } from '../ui/guides';
 export interface ResultData { mode: 'land' | 'sea'; win: boolean; reason: string; time: number; stats: [string, string | number][]; diff: Difficulty; stars: number; title: string; notes: string[] }
 
 const COACH: CoachStep[] = [
-  { text: <>Your squads fly <b>crimson round banners</b> on the west bank. <b>Click one</b> to select it.</>, wait: 'select' },
-  { text: <>Now <b>click a destination</b> on the map (right-click works too). The dotted line previews the route; crossings are the only way over the river.</>, wait: 'move' },
-  { text: <>Time is yours to command. Press <kbd>Space</kbd> to pause — you can still give orders — and use <b>1× 2× 4×</b> to set the pace.</>, wait: 'pause' },
+  { text: <>Your squads fly <b>crimson round banners</b> on the west bank. <b>{Click} one</b> to select it.</>, wait: 'select' },
+  { text: <>Now <b>{click} a destination</b> on the map{RC}. The dotted line previews the route; crossings are the only way over the river.</>, wait: 'move' },
+  { text: <>Time is yours to command. {TOUCH ? <>Tap <b>❚❚</b></> : <>Press <kbd>Space</kbd></>} to pause — you can still give orders — and use <b>1× 2× 4×</b> to set the pace.</>, wait: 'pause' },
   { text: <>Marching wears troops down: the <b>green bar</b> is readiness, the <b>pale bar</b> supply. Halt to rest. Your fort — and Aldermere village, once you hold it — resupplies and restores squads quickly.</>, button: 'Understood' },
   { text: <>Win by standing a squad on the <b>gold-ringed standard at Dun Morrow</b> with no defenders near — and guard your own at Caer Wyn. When squads meet, you command the battle yourself.</>, button: 'To war' },
 ];
 const BATTLE_COACH: CoachStep[] = [
   { text: <>Battle! First <b>choose a formation</b> in the panel — it changes where soldiers stand and how they fight — then press <b>Begin battle</b>.</>, wait: 'begin' },
-  { text: <>Pick <b>All</b> or one troop type, then give an order: Advance, Attack, Hold or Fall back. <b>Click the field</b> to move the selected troops. Knights beat barbarians, barbarians beat archers, archers punish knights.</>, wait: 'order' },
+  { text: <>Pick <b>All</b> or one troop type, then give an order: Advance, Attack, Hold or Fall back. <b>{Click} the field</b> to move the selected troops. Knights beat barbarians, barbarians beat archers, archers punish knights.</>, wait: 'order' },
 ];
 const TERRAIN_NOTE: Partial<Record<T, string>> = {
   [T.Plain]: 'Open ground — nothing hinders arrows or a charge.',
@@ -113,7 +113,8 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
     },
   });
 
-  const squadAt = (w: Vec) => { let best: Squad | null = null, bd = 30; for (const s of st.squads) { const d = dist(s, w); if (d < bd) { bd = d; best = s; } } return best; };
+  const squadAt = (w: Vec) => { let best: Squad | null = null, bd = Math.max(30, 26 / ui.current.view.scale); // at least a fingertip wide on small screens
+     for (const s of st.squads) { const d = dist(s, w); if (d < bd) { bd = d; best = s; } } return best; };
   const sel = st.squads.find((s) => s.id === selected && s.side === 0) ?? null;
   useEffect(() => { if (selected != null && !sel) setSelected(null); });
 
@@ -121,7 +122,7 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
     if (!sel) return;
     const target = squadAt(w), dest = target && target.side === 1 ? { x: target.x, y: target.y } : w;
     const r = orderMove(st, sel.id, dest.x, dest.y);
-    if (r.ok) { sfx('order'); say(target && target.side === 1 ? `${sel.name} will attack ${target.name}.` : `${sel.name} marching — ${TERRAIN_NAME[tileAt(dest.x, dest.y)].toLowerCase()}.`); flag('move'); }
+    if (r.ok) { sfx('order'); say(target && target.side === 1 ? `${sel.name} will attack ${target.name} — odds: ${odds(strength(sel) / Math.max(0.1, strength(target))).text.toLowerCase()}.` : `${sel.name} marching — ${TERRAIN_NAME[tileAt(dest.x, dest.y)].toLowerCase()}.`); flag('move'); }
     else { sfx('deny'); say(r.reason!, true); ui.current.badAt = w; ui.current.badT = performance.now() / 1000; }
   };
   const giveOrder = (o: Order) => {
@@ -145,7 +146,7 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
     const b = st.battle;
     if (b) {
       if (b.phase === 'over') return;
-      let hit: TroopType | null = null, bd = 18;
+      let hit: TroopType | null = null, bd = Math.max(18, 20 / ui.current.view.scale);
       for (const s of b.soldiers) if (s.side === 0 && s.st === 0) { const d = Math.hypot(s.x - w.x, s.y - 10 - w.y); if (d < bd) { bd = d; hit = s.type; } }
       if (hit && e.button === 0) { setGroup(hit); sfx('click'); return; }
       if (b.phase === 'deploy') return say('Choose a formation, then press Begin battle.');
@@ -220,6 +221,7 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
         <div className="stage">
           <canvas ref={canvasRef} {...input} />
           <ZoomControls cam={cam} />
+          <RotateHint />
           {!b && coach >= 0 && <Coach steps={COACH} index={coach} onNext={nextCoach} onSkip={skipCoach} />}
           {b && b.phase !== 'over' && bcoach >= 0 && <Coach steps={BATTLE_COACH} index={bcoach} onNext={() => setBcoach(-1)} onSkip={skipCoach} />}
           {b?.phase === 'deploy' && bcoach < 0 && <div className="banner"><h2>{b.names[0]} <i>meets</i> {b.names[1]}</h2><p>Choose a formation, then begin the battle.</p></div>}
@@ -235,7 +237,7 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
         </div>
         <aside className="panel">
           {!b && <>
-            {sel ? <SquadCard s={sel} /> : insp ? <SquadCard s={insp} /> : <div className="card"><h3>Your command</h3><div className="sub">Select a squad below or on the map, then click a destination. Click an enemy to scout it; with a squad selected, click an enemy to attack.</div></div>}
+            {sel ? <SquadCard s={sel} /> : insp ? <SquadCard s={insp} /> : <div className="card"><h3>Your command</h3><div className="sub">Select a squad below or on the map, then {click} a destination. {Click} an enemy to scout it; with a squad selected, {click} an enemy to attack.</div></div>}
             <div className="card">
               <div className="eyebrow"><span>{SIDE_NAME[0]}</span><span>● round</span></div>
               {st.squads.filter((s) => s.side === 0).map((s, i) => <button key={s.id} className={'unit-row' + (s.id === selected ? ' sel' : '')} onClick={() => { setSelected(s.id); setInspect(null); sfx('click'); flag('select'); }}>
@@ -260,10 +262,10 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
               <div className="eyebrow"><span>Formation</span></div>
               {(Object.keys(FORMATIONS) as FormationId[]).map((f) => <button key={f} className={'btn form-card' + (b.formation[0] === f ? ' on' : '')} onClick={() => { applyFormation(b, 0, f); sfx('click'); }}><b>{FORMATIONS[f].name}</b><span>{FORMATIONS[f].desc}</span></button>)}
               <button className="btn primary big" style={{ width: '100%' }} onClick={begin} title="Begin (Enter)">Begin battle</button>
-              <button className="btn" style={{ width: '100%', marginTop: 6 }} onClick={quick} title="Your captains fight it out with their own formation and orders. Instant, but they are less canny than you.">Quick resolve — let the captains fight</button>
+              <button className="btn" style={{ width: '100%', marginTop: 6 }} onClick={quick} title="Your captains fight it out with their own formation and orders. Instant, but they are less canny than you.">⚡ Quick resolve — captains fight it out</button>
             </div>}
             {b.phase === 'fight' && <div className="card">
-              <div className="eyebrow"><span>Command</span><span>keys 1–4</span></div>
+              <div className="eyebrow"><span>Command</span><span className="keys">keys 1–4</span></div>
               <div className="grid2">
                 <button className={'btn' + (group === null ? ' on' : '')} onClick={() => setGroup(null)}>All troops</button>
                 {TYPES.map((t) => <button key={t} className={'btn' + (group === t ? ' on' : '')} disabled={!mineAlive![t]} onClick={() => setGroup(t)} title={TROOP[t].blurb}>{TROOP[t].label} {mineAlive![t]}</button>)}
@@ -271,7 +273,7 @@ export function LandGame(p: { resume?: LandState | null; onExit: () => void; onR
               <div className="eyebrow" style={{ marginTop: 8 }}><span>Orders</span><span>{group ? b.groups[0][group].order : ''}</span></div>
               <div className="grid2">{ORDERS.map((o) => <button key={o.id} className={'btn' + (group && b.groups[0][group].order === o.id ? ' on' : '')} onClick={() => giveOrder(o.id)} title={`${o.tip} (${o.key})`}>{o.name} <kbd>{o.key}</kbd></button>)}</div>
               <button className="btn danger" style={{ width: '100%', marginTop: 6 }} disabled={b.retreat[0] || !b.mayRetreat[0]} onClick={retreat} title={b.mayRetreat[0] ? 'The whole squad runs for your edge of the field. Survivors escape toward Caer Wyn; runners can be cut down.' : 'Your standard stands behind you — there is nowhere left to retreat.'}>{b.retreat[0] ? 'Retreating…' : b.mayRetreat[0] ? 'Retreat from battle' : 'Last stand — no retreat'}</button>
-              <div className="hint" style={{ marginTop: 6 }}>Click the field to move the selected troops. The dashed fan shows archer range.</div>
+              <div className="hint" style={{ marginTop: 6 }}>{Click} the field to move the selected troops. The dashed fan shows archer range.</div>
             </div>}
           </>}
         </aside>

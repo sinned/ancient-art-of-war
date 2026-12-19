@@ -37,6 +37,11 @@ npm test           # simulation rule tests (headless)
 | Cancel / menu | `Esc` | `Esc` |
 | Battle | `1`–`4` all / knights / barbarians / archers · `A` advance · `T` attack · `H` hold · `F` fall back · `Enter` begin · click the field to move · *Quick resolve* button | `A` `D` helm · `W` `S` sail · `Q` `E` fire port / starboard · `B` board · `Tab` next ship · *Quick resolve* button |
 
+**On a phone or tablet:** tap to select and to order, drag one finger to pan, pinch to zoom. Landscape
+gives the biggest map (portrait works too, with the panel below the map). The ⛶ button goes full
+screen where the browser allows it (iPhone Safari does not), and *Add to Home Screen* installs it as an app that opens full screen in landscape. Tap the
+objective bar to read it in full. Keyboard shortcuts are optional; every one is also a button.
+
 Every command is also a button in the side panel, with a tooltip. The in-game **Guide** lists the
 full rules, including where they simplify history.
 
